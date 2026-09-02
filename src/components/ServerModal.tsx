@@ -103,8 +103,8 @@ export function ServerModal({ initial, onClose, onSaved }: Props) {
           <div className="form-field">
             <label>자격 증명</label>
             <div className="msg" style={{ marginTop: 6, opacity: 0.9 }}>
-              암호 또는 개인키는 저장하지 않습니다. 서버별 최초 접속 시 한 번만 물어보고,
-              현재 앱 실행 중에만 메모리에 보관합니다.
+              접속 시 암호 또는 개인키를 입력합니다. 입력창에서 "이 PC에 암호화하여 저장"을
+              체크하면 다음 실행부터 자동 접속됩니다. (AES-256 암호화, OS 자격 증명 보호)
             </div>
           </div>
         </div>

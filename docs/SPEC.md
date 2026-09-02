@@ -47,7 +47,8 @@ Windows 우선 **Tauri 2 + React + TypeScript** 데스크톱 앱. SSH 서버를 
 
 - 필드: 이름, host, port, username
 - 인증: password / private key
-- 자격 증명: **접속 시 입력(메모리)** — 최초 접속 시 프롬프트, 프로세스 메모리만 보관
+- 자격 증명: **접속 시 입력** — 프롬프트에서 "이 PC에 암호화하여 저장" 체크 시 `credentials.enc`에 AES-256-GCM 암호화 저장(복호화 키는 Windows DPAPI 보호), 재시작 후 자동 접속. 미체크 시 프로세스 메모리에만 보관
+- 프롬프트 표시: 저장된 자격 증명이 없거나(SECRET_REQUIRED) **인증 실패**(AUTH_FAILED) 재시도 시에만. 네트워크/연결 오류는 프롬프트 없이 배너 표시
 
 ### 서버별 `.env` 지원(추천/검증용)
 
@@ -300,9 +301,10 @@ Tool ▾ → **결재INI설명**. 전자결재 INI/설정 옵션 레퍼런스 �
 | `Server` | 접속 정보, `envFilePath`, `envKey`, `logCollectPaths` |
 | `Favorite` | `command` / `path` / `localPath` / `remotePath` / `configPath` |
 | `AppData` | servers, favorites, `defaultEnvDir`, `approvalIniDocsPath`, `aiBaseUrl`, `aiModel` |
+| `CredentialVault`(디스크) | `credentials.enc` — 서버 ID → AES-256-GCM 암호화된 자격 증명. 키는 `vault.key`에 DPAPI 보호 저장 |
 | 워크스페이스(프론트) | panes, 파일관리자, Config, AI, 로그수집·뷰어 상태, AI 메시지 (앱 메모리, 서버 전환 시 유지) |
 
-영속화: `store.json`. SSH 비밀·AI API 키는 **세션 메모리만**.
+영속화: `store.json`(비밀 아님) + `credentials.enc`(AES-256-GCM, DPAPI 키 보호). SSH 비밀·AI API 키는 **기본 세션 메모리만**; 저장 체크 시에만 암호화 영속화.
 
 ---
 
@@ -314,7 +316,8 @@ Tool ▾ → **결재INI설명**. 전자결재 INI/설정 옵션 레퍼런스 �
 - 로그수집 터미널: 수집 종료 후 **자동 닫힘**
 - 로그 수집 로컬 저장: **사용자 확인 + 폴더 선택** 후에만 SFTP 다운로드
 - 로그 뷰어 선택 저장: 파일 저장 대화상자에서 즉시 로컬 쓰기
-- 자격 증명·AI API 키: **세션 메모리에만 보관**, `store.json`에 저장 안 함
+- 자격 증명: **기본 세션 메모리**, "이 PC에 암호화하여 저장" 체크 시 `credentials.enc`에 AES-256-GCM 암호화 저장(`store.json`에 평문 저장 안 함). AI API 키: **세션 메모리에만 보관**
+- 프롬프트 표시 기준: 자격 증명 없음 / 인증 실패 시에만 (연결 오류는 배너)
 
 ---
 

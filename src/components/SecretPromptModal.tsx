@@ -2,13 +2,16 @@ import { FormEvent, useEffect, useState, useRef } from "react";
 
 interface Props {
   label: string;
-  onSubmit: (value: string) => void;
+  /** True when the input is an SSH secret (shows the "save to PC" option). */
+  canSave?: boolean;
+  onSubmit: (value: string, remember: boolean) => void;
   onCancel: () => void;
 }
 
-export function SecretPromptModal({ label, onSubmit, onCancel }: Props) {
+export function SecretPromptModal({ label, canSave = true, onSubmit, onCancel }: Props) {
   const [value, setValue] = useState("");
   const [showPassword, setShowPassword] = useState(false);
+  const [remember, setRemember] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -24,7 +27,7 @@ export function SecretPromptModal({ label, onSubmit, onCancel }: Props) {
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
     if (!value.trim()) return;
-    onSubmit(value);
+    onSubmit(value, remember);
   };
 
   return (
@@ -83,7 +86,18 @@ export function SecretPromptModal({ label, onSubmit, onCancel }: Props) {
               </button>
             </div>
             <div className="msg" style={{ marginTop: 6, opacity: 0.9 }}>
-              입력값은 현재 앱 실행 중 메모리에만 저장됩니다.
+              {canSave ? (
+                <label className="credential-remember">
+                  <input
+                    type="checkbox"
+                    checked={remember}
+                    onChange={(e) => setRemember(e.target.checked)}
+                  />
+                  이 서버의 암호를 이 PC에 암호화하여 저장
+                </label>
+              ) : (
+                "입력값은 현재 앱 실행 중 메모리에만 저장됩니다."
+              )}
             </div>
           </div>
         </div>

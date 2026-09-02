@@ -4383,6 +4383,7 @@ dependencies = [
  "env_logger",
  "futures",
  "log",
+ "rand",
  "reqwest 0.12.28",
  "russh",
  "russh-sftp",
@@ -4396,6 +4397,7 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "uuid",
+ "windows 0.58.0",
 ]
 
 [[package]]

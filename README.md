@@ -2,7 +2,7 @@
 
 Windows 우선 **Tauri 2 + React + TypeScript** 데스크톱 앱입니다. SSH 서버를 등록하고, 좌측 서버 목록 / 우측 멀티 터미널·즐겨찾기·SFTP 파일 관리자·로그 수집·로그 뷰어·Config·AI 채팅으로 관리합니다. 서버 전환 시에도 SSH/SFTP 세션은 유지됩니다.
 
-자격 증명은 **서버별 최초 접속 시 암호/개인키를 한 번 입력하고, 현재 앱 실행 중 메모리에만 보관**합니다. `store.json`에 평문 비밀번호/개인키를 저장하지 않습니다.
+자격 증명은 **서버별 접속 시 암호/개인키를 입력**합니다. 입력창에서 "이 PC에 암호화하여 저장"을 체크하면 **AES-256-GCM 암호화**(복호화 키는 Windows DPAPI 보호)로 `credentials.enc`에 보관되어 다음 실행부터 자동 접속됩니다. `store.json`에 평문 비밀번호/개인키를 저장하지 않습니다.
 
 상세 기능·스펙 → [docs/SPEC.md](docs/SPEC.md)
 
@@ -17,16 +17,17 @@ npm run tauri dev
 
 | 소스 | 동작 |
 |------|------|
-| 접속 시 입력(메모리) — 기본 | 최초 접속 시 1회 입력, 프로세스 메모리에만 보관. `store.json`에 평문 비밀 없음 |
+| 접속 시 입력(메모리) — 기본 | 접속 시 입력, 프로세스 메모리에만 보관. `store.json`에 평문 비밀 없음 |
+| 이 PC에 암호화하여 저장 | 체크 시 `credentials.enc`에 AES-256-GCM 암호화 저장 (키는 Windows DPAPI 보호). 재시작 후 자동 접속, 인증 실패 시에만 재입력 |
 
-데이터 저장 위치: `%APPDATA%\com.servermanager.desktop\` (`store.json` 등).
+데이터 저장 위치: `%APPDATA%\com.servermanager.desktop\` (`store.json`, `credentials.enc`, `vault.key`).
 
 ## 기능 요약
 
 | 기능 | 설명 |
 |------|------|
 | 서버 CRUD | 추가·편집(우클릭)·삭제, 더블클릭 시 새 터미널 |
-| 자격 증명 | 접속 시 메모리 입력 (프로세스 종료 시 소멸) |
+| 자격 증명 | 접속 시 입력(메모리) 또는 "이 PC에 암호화하여 저장" 시 `credentials.enc`에 AES-256-GCM 보관(재시작 후 자동 접속) |
 | 세션 유지 | 서버 전환 시 워크스페이스·터미널·SFTP 유지 |
 | 멀티 터미널 | 동일 서버 독립 SSH 세션 (xterm.js) |
 | 즐겨찾기 | 명령 삽입·실행, 경로 `cd`, Config/파일관리자 경로 — 현재/새 터미널 대상 선택 |

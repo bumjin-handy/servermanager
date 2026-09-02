@@ -1,4 +1,5 @@
 mod ai;
+mod credential_vault;
 mod local_fs;
 mod models;
 mod sftp;
@@ -18,6 +19,7 @@ use models::{
 use sftp::SftpManager;
 use ssh::SshManager;
 use store::Store;
+use credential_vault::CredentialVault;
 
 /// Returned when password/key is not yet in process memory for this server.
 pub const SECRET_REQUIRED: &str = "SECRET_REQUIRED";
@@ -28,6 +30,8 @@ struct AppState {
     sftp: SftpManager,
     /// Per-server secrets kept only in RAM for this app process.
     session_secrets: Mutex<HashMap<String, String>>,
+    /// AES-encrypted credential vault on disk (DPAPI-protected key).
+    vault: Mutex<CredentialVault>,
     /// AI API key kept only in RAM for this app process.
     ai_api_key: Mutex<Option<String>>,
 }
@@ -133,6 +137,9 @@ fn delete_server(state: State<'_, AppState>, id: String) -> Result<(), String> {
     if let Ok(mut map) = state.session_secrets.lock() {
         map.remove(&id);
     }
+    if let Ok(mut vault) = state.vault.lock() {
+        let _ = vault.delete(&id);
+    }
     let mut store = state.store.lock().map_err(|e| e.to_string())?;
     store.delete_server(&id).map_err(err_string)
 }
@@ -142,10 +149,15 @@ fn set_session_secret(
     state: State<'_, AppState>,
     server_id: String,
     secret: String,
+    remember: Option<bool>,
 ) -> Result<(), String> {
     let secret = secret.trim().to_string();
     if secret.is_empty() {
         return Err("암호(또는 개인키)가 비어 있습니다".into());
+    }
+    if remember.unwrap_or(false) {
+        let mut vault = state.vault.lock().map_err(|e| e.to_string())?;
+        vault.save(&server_id, &secret).map_err(err_string)?;
     }
     let mut map = state.session_secrets.lock().map_err(|e| e.to_string())?;
     map.insert(server_id, secret);
@@ -154,6 +166,9 @@ fn set_session_secret(
 
 #[tauri::command]
 fn clear_session_secret(state: State<'_, AppState>, server_id: String) -> Result<(), String> {
+    if let Ok(mut vault) = state.vault.lock() {
+        let _ = vault.delete(&server_id);
+    }
     let mut map = state.session_secrets.lock().map_err(|e| e.to_string())?;
     map.remove(&server_id);
     Ok(())
@@ -340,9 +355,21 @@ fn test_env_file(path: String) -> Result<String, String> {
 }
 
 async fn fetch_server_secret(state: &AppState, server: &Server) -> Result<String, String> {
-    let map = state.session_secrets.lock().map_err(|e| e.to_string())?;
-    match map.get(&server.id) {
-        Some(secret) if !secret.is_empty() => Ok(secret.clone()),
+    {
+        let map = state.session_secrets.lock().map_err(|e| e.to_string())?;
+        if let Some(secret) = map.get(&server.id).filter(|s| !s.is_empty()) {
+            return Ok(secret.clone());
+        }
+    }
+    // Fall back to the encrypted vault so the user is not prompted again.
+    let vault = state.vault.lock().map_err(|e| e.to_string())?;
+    match vault.load_secret(&server.id).map_err(err_string)? {
+        Some(secret) if !secret.is_empty() => {
+            drop(vault);
+            let mut map = state.session_secrets.lock().map_err(|e| e.to_string())?;
+            map.insert(server.id.clone(), secret.clone());
+            Ok(secret)
+        }
         _ => Err(SECRET_REQUIRED.into()),
     }
 }
@@ -626,10 +653,12 @@ mod tests {
     fn test_state() -> AppState {
         let dir = std::env::temp_dir().join(format!("servermanager-test-{}", Uuid::new_v4()));
         AppState {
-            store: Mutex::new(Store::load(dir).expect("store")),
+            store: Mutex::new(Store::load(dir.clone()).expect("store")),
             ssh: SshManager::new(),
             sftp: SftpManager::new(),
             session_secrets: Mutex::new(HashMap::new()),
+            vault: Mutex::new(CredentialVault::load(dir).expect("vault")),
+            ai_api_key: Mutex::new(None),
         }
     }
 
@@ -672,12 +701,14 @@ pub fn run() {
                     .unwrap_or_else(|| PathBuf::from("."))
                     .join("servermanager")
             });
-            let store = Store::load(dir).map_err(|e| e.to_string())?;
+            let store = Store::load(dir.clone()).map_err(|e| e.to_string())?;
+            let vault = CredentialVault::load(dir).map_err(|e| e.to_string())?;
             app.manage(AppState {
                 store: Mutex::new(store),
                 ssh: SshManager::new(),
                 sftp: SftpManager::new(),
                 session_secrets: Mutex::new(HashMap::new()),
+                vault: Mutex::new(vault),
                 ai_api_key: Mutex::new(None),
             });
             Ok(())

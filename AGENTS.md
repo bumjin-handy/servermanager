@@ -2,11 +2,11 @@
 
 ## Mission
 
-Tauri 2 + React SSH Server Manager. Credentials are stored in **session memory only** (prompt once per process). No persistent secrets in `store.json`.
+Tauri 2 + React SSH Server Manager. Credentials are held in **process memory**; optionally persisted **AES-256-GCM encrypted** (`credentials.enc`) with an OS-protected (DPAPI) key when the user checks "save to PC". No persistent secrets in `store.json`.
 
 ## Hard rules
 
-- Do not persist decrypted passwords or private keys in `store.json` or logs.
+- Do not persist decrypted passwords or private keys in `store.json` or logs. Encrypted vault file is `credentials.enc` in the app data dir; decryption key lives only in the OS (Windows DPAPI).
 - SSH/SFTP only in Rust. Frontend uses xterm.js + Tauri events/commands.
 - Do not commit unless the user explicitly asks.
 
@@ -21,5 +21,6 @@ Tauri 2 + React SSH Server Manager. Credentials are stored in **session memory o
 - Approval INI docs: user-selected local xlsx path in `store.json` only; do not commit the Excel/JSON (`ApprovalIniDocsPanel` + `approvalIniDocs.ts`).
 - Log download / log collect "open in editor" uses `open_local_with_editor` (Cursor / VS Code / EditPlus / DBeaver).
 - AI chat: OpenAI-compatible HTTP in Rust (`ai.rs`); API key session-only (not in `store.json`). Base URL/model in settings. Per-server overlay; attachments use SFTP read.
+- Credential vault: `credential_vault.rs` encrypts server secrets to `credentials.enc` (AES-256-GCM, key via Windows DPAPI) only when the user checks "이 PC에 암호화하여 저장" in the prompt. Prompt shows only on missing secret / auth failure.
 - Config panel: remote SFTP config browser/editor; `configPath` favorites; `.properties` native↔ASCII via `propertiesNativeAscii.ts`.
 - Docs: keep `README.md` and `docs/SPEC.md` aligned when adding or changing user-facing features.

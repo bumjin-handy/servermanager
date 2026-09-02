@@ -1398,6 +1398,22 @@ button {
   color: var(--text);
 }
 
+.credential-remember {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.credential-remember input[type="checkbox"] {
+  width: 14px;
+  height: 14px;
+  cursor: pointer;
+  accent-color: var(--accent);
+}
+
 /* SQL Bind */
 .sqlbind-modal {
   width: min(920px, 100%);

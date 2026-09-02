@@ -63,8 +63,9 @@ export function SettingsModal({ onClose, onSaved }: Props) {
           <div className="form-field">
             <label>자격 증명</label>
             <div className="msg" style={{ marginTop: 6, opacity: 0.9 }}>
-              서버 암호, 개인키, AI API 키는 저장하지 않습니다. 최초 사용 시 한 번만 입력받고,
-              현재 앱 실행 중에만 메모리에 보관합니다.
+              서버 암호/개인키는 접속 시 입력하며, "이 PC에 암호화하여 저장"을 체크하면
+              AES-256 암호화로 보관되어 다음 실행부터 자동 접속됩니다. AI API 키는
+              현재 앱 실행 중 메모리에만 보관합니다.
             </div>
           </div>
           <div className="form-field">

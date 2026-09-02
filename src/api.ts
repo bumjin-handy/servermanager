@@ -30,8 +30,8 @@ export const api = {
   saveLogCollectPaths: (serverId: string, paths: string[]) =>
     invoke<Server>("save_log_collect_paths", { serverId, paths }),
 
-  setSessionSecret: (serverId: string, secret: string) =>
-    invoke<void>("set_session_secret", { serverId, secret }),
+  setSessionSecret: (serverId: string, secret: string, remember = false) =>
+    invoke<void>("set_session_secret", { serverId, secret, remember }),
   clearSessionSecret: (serverId: string) =>
     invoke<void>("clear_session_secret", { serverId }),
   hasSessionSecret: (serverId: string) =>
@@ -125,28 +125,37 @@ export function isAuthFailed(error: unknown) {
   return String(error).includes(AUTH_FAILED);
 }
 
-let promptHandler: ((label: string) => Promise<string>) | null = null;
+let promptHandler:
+  | ((label: string, remember: boolean) => Promise<{ value: string; remember: boolean }>)
+  | null = null;
 
-export function registerPromptHandler(handler: (label: string) => Promise<string>) {
+export function registerPromptHandler(
+  handler: (label: string, remember: boolean) => Promise<{ value: string; remember: boolean }>,
+) {
   promptHandler = handler;
 }
 
-export async function promptForSessionSecret(serverId: string, label = "SSH 암호 또는 개인키") {
+export async function promptForSessionSecret(
+  serverId: string,
+  label = "SSH 암호 또는 개인키",
+) {
   if (promptHandler) {
     try {
-      const secret = await promptHandler(label);
-      await api.setSessionSecret(serverId, secret);
+      const { value, remember } = await promptHandler(label, false);
+      await api.setSessionSecret(serverId, value, remember);
       return;
     } catch (err) {
       throw new Error("자격 증명 입력이 취소되었습니다.");
     }
   }
 
-  const secret = window.prompt(`${label}를 입력하세요.\n입력값은 현재 앱 실행 중 메모리에만 저장됩니다.`);
+  const secret = window.prompt(
+    `${label}를 입력하세요.\n입력값은 현재 앱 실행 중 메모리에만 저장됩니다.`,
+  );
   if (!secret?.trim()) {
     throw new Error("자격 증명 입력이 취소되었습니다.");
   }
-  await api.setSessionSecret(serverId, secret);
+  await api.setSessionSecret(serverId, secret, false);
 }
 
 export async function runWithSessionSecret<T>(

@@ -104,7 +104,8 @@ function App() {
 
   const [secretPrompt, setSecretPrompt] = useState<{
     label: string;
-    resolve: (val: string) => void;
+    remember: boolean;
+    resolve: (val: { value: string; remember: boolean }) => void;
     reject: (err: Error) => void;
   } | null>(null);
   const [aiKeyPrompt, setAiKeyPrompt] = useState<{
@@ -114,9 +115,9 @@ function App() {
   } | null>(null);
 
   useEffect(() => {
-    registerPromptHandler((label) => {
-      return new Promise<string>((resolve, reject) => {
-        setSecretPrompt({ label, resolve, reject });
+    registerPromptHandler((label, remember) => {
+      return new Promise<{ value: string; remember: boolean }>((resolve, reject) => {
+        setSecretPrompt({ label, remember, resolve, reject });
       });
     });
     registerAiPromptHandler((label) => {
@@ -824,7 +825,7 @@ function App() {
             <div>
               <h3>Server Manager</h3>
               <p>좌측에서 서버를 추가하거나 선택하세요.</p>
-              <p className="sub">암호/개인키는 접속 시 한 번만 입력받아 메모리에 보관합니다.</p>
+              <p className="sub">암호/개인키는 접속 시 입력하며, 저장을 선택하면 다음 실행부터 자동 접속됩니다.</p>
             </div>
           </div>
         ) : (
@@ -1132,8 +1133,9 @@ function App() {
       {secretPrompt && (
         <SecretPromptModal
           label={secretPrompt.label}
-          onSubmit={(value) => {
-            secretPrompt.resolve(value);
+          canSave
+          onSubmit={(value, remember) => {
+            secretPrompt.resolve({ value, remember });
             setSecretPrompt(null);
           }}
           onCancel={() => {
@@ -1146,6 +1148,7 @@ function App() {
       {aiKeyPrompt && (
         <SecretPromptModal
           label={aiKeyPrompt.label}
+          canSave={false}
           onSubmit={(value) => {
             aiKeyPrompt.resolve(value);
             setAiKeyPrompt(null);
