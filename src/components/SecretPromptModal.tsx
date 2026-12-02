@@ -1,6 +1,12 @@
-import { FormEvent, useEffect, useState, useRef } from "react";
+import { FormEvent, useState, useRef } from "react";
+import { open } from "@tauri-apps/plugin-dialog";
+import { api } from "../api";
+import { toast } from "../lib/toast";
+import { useModalBehavior } from "../hooks/useModalBehavior";
 
 interface Props {
+  /** privateKey 이면 여러 줄 입력과 키 파일 선택을 제공한다. */
+  authType?: "password" | "privateKey";
   label: string;
   /** True when the input is an SSH secret (shows the "save to PC" option). */
   canSave?: boolean;
@@ -8,21 +14,27 @@ interface Props {
   onCancel: () => void;
 }
 
-export function SecretPromptModal({ label, canSave = true, onSubmit, onCancel }: Props) {
+export function SecretPromptModal({ label, authType = "password", canSave = true, onSubmit, onCancel }: Props) {
   const [value, setValue] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [remember, setRemember] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const areaRef = useRef<HTMLTextAreaElement>(null);
+  const isKey = authType === "privateKey";
+  const pickKeyFile = async () => {
+    try {
+      const selected = await open({ multiple: false, directory: false });
+      if (typeof selected !== "string") return;
+      const b64 = await api.readLocalFileBase64(selected);
+      const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+      setValue(new TextDecoder().decode(bytes));
+    } catch (e) {
+      toast.error(`키 파일을 읽지 못했습니다: ${String(e)}`);
+    }
+  };
 
-  useEffect(() => {
-    inputRef.current?.focus();
-
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onCancel();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onCancel]);
+  const modalRef = useRef<HTMLFormElement>(null);
+  const { onBackdropClick } = useModalBehavior(modalRef, onCancel, { dirty: value.length > 0 });
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -31,18 +43,37 @@ export function SecretPromptModal({ label, canSave = true, onSubmit, onCancel }:
   };
 
   return (
-    <div className="modal-backdrop" onClick={onCancel}>
+    <div className="modal-backdrop" onClick={onBackdropClick}>
       <form
+        ref={modalRef}
         className="modal"
+        role="dialog"
+        aria-label="인증 정보 입력"
         onClick={(e) => e.stopPropagation()}
         onSubmit={handleSubmit}
-        style={{ width: "400px" }}
+        style={{ width: isKey ? "520px" : "400px" }}
       >
         <h3>인증 정보 입력</h3>
         <div className="form-grid">
           <div className="form-field">
             <label>{label}</label>
-            <div className="password-container">
+            {isKey ? (
+              <div className="secret-key-input">
+                <textarea
+                  ref={areaRef}
+                  value={value}
+                  onChange={(e) => setValue(e.target.value)}
+                  placeholder="-----BEGIN OPENSSH PRIVATE KEY----- 내용을 붙여넣거나 키 파일을 선택하세요"
+                  rows={8}
+                  spellCheck={false}
+                  autoComplete="off"
+                  style={{ width: "100%", fontFamily: "monospace", resize: "vertical" }}
+                />
+                <button type="button" className="btn" onClick={() => void pickKeyFile()}>
+                  키 파일 선택…
+                </button>
+              </div>
+            ) : (            <div className="password-container">
               <input
                 ref={inputRef}
                 type={showPassword ? "text" : "password"}
@@ -85,6 +116,7 @@ export function SecretPromptModal({ label, canSave = true, onSubmit, onCancel }:
                 )}
               </button>
             </div>
+            )}
             <div className="msg" style={{ marginTop: 6, opacity: 0.9 }}>
               {canSave ? (
                 <label className="credential-remember">

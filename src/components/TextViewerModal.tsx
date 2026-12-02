@@ -1,3 +1,5 @@
+import { useModalBehavior } from "../hooks/useModalBehavior";
+import { useRef } from "react";
 import { formatSize } from "./fileManagerShared";
 
 interface Props {
@@ -11,9 +13,13 @@ interface Props {
 export function TextViewerModal({ path, content, size, truncated, onClose }: Props) {
   const name = path.replace(/\\/g, "/").split("/").filter(Boolean).pop() || path;
 
+  const modalRef = useRef<HTMLDivElement>(null);
+  const { onBackdropClick } = useModalBehavior(modalRef, onClose);
+
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div className="modal-backdrop" onClick={onBackdropClick}>
       <div
+        ref={modalRef}
         className="modal text-viewer-modal"
         role="dialog"
         aria-label="텍스트 보기"

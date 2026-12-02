@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api } from "../api";
 import type { Favorite } from "../types";
 import { LOCAL_FAVORITES_SERVER_ID } from "../types";
+import { EditFavoriteModal } from "./EditFavoriteModal";
 import { pathBookmarkLabel } from "./fileManagerShared";
 
 interface Props {
@@ -21,6 +22,7 @@ export function PathFavoritesBar({
 }: Props) {
   const [items, setItems] = useState<Favorite[]>([]);
   const [busy, setBusy] = useState(false);
+  const [editing, setEditing] = useState<Favorite | null>(null);
 
   const storageServerId =
     kind === "local" ? LOCAL_FAVORITES_SERVER_ID : serverId ?? "";
@@ -107,6 +109,16 @@ export function PathFavoritesBar({
             </button>
             <button
               type="button"
+              className="fm-fav-edit"
+              title="즐겨찾기 편집"
+              aria-label="즐겨찾기 편집"
+              disabled={busy}
+              onClick={() => setEditing(item)}
+            >
+              ✎
+            </button>
+            <button
+              type="button"
               className="fm-fav-del"
               title="즐겨찾기 삭제"
               disabled={busy}
@@ -117,6 +129,16 @@ export function PathFavoritesBar({
           </span>
         ))}
       </div>
+      {editing && (
+        <EditFavoriteModal
+          item={editing}
+          onClose={() => setEditing(null)}
+          onSaved={() => {
+            setEditing(null);
+            void reload();
+          }}
+        />
+      )}
     </div>
   );
 }

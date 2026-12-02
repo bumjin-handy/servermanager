@@ -1,6 +1,8 @@
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useRef, useState } from "react";
 import { api } from "../api";
 import type { AuthType, Server } from "../types";
+import { useModalBehavior } from "../hooks/useModalBehavior";
+import { validateServerForm, type ServerFormErrors } from "../lib/serverList";
 
 interface Props {
   initial?: Server | null;
@@ -12,22 +14,27 @@ export function ServerModal({ initial, onClose, onSaved }: Props) {
   const isEdit = Boolean(initial?.id);
   const [name, setName] = useState(initial?.name ?? "");
   const [host, setHost] = useState(initial?.host ?? "");
-  const [port, setPort] = useState(initial?.port ?? 22);
+  const [port, setPort] = useState(String(initial?.port ?? 22));
+  const [fieldErrors, setFieldErrors] = useState<ServerFormErrors>({});
   const [username, setUsername] = useState(initial?.username ?? "");
   const [authType, setAuthType] = useState<AuthType>(initial?.authType ?? "password");
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  const modalRef = useRef<HTMLFormElement>(null);
+  const dirty =
+    name !== (initial?.name ?? "") ||
+    host !== (initial?.host ?? "") ||
+    port !== String(initial?.port ?? 22) ||
+    username !== (initial?.username ?? "") ||
+    authType !== (initial?.authType ?? "password");
+  const { onBackdropClick } = useModalBehavior(modalRef, onClose, { dirty });
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
+    const errors = validateServerForm({ name, host, port, username });
+    setFieldErrors(errors);
+    if (Object.keys(errors).length > 0) return;
     setSaving(true);
     setError(null);
     try {
@@ -36,7 +43,7 @@ export function ServerModal({ initial, onClose, onSaved }: Props) {
         id: initial?.id,
         name: name.trim(),
         host: host.trim(),
-        port: Number(port) || 22,
+        port: Number(port.trim()),
         username: username.trim(),
         authType,
         envFilePath: "",
@@ -51,8 +58,8 @@ export function ServerModal({ initial, onClose, onSaved }: Props) {
   };
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <form className="modal" onClick={(e) => e.stopPropagation()} onSubmit={submit}>
+    <div className="modal-backdrop" onClick={onBackdropClick}>
+      <form ref={modalRef} className="modal" onClick={(e) => e.stopPropagation()} onSubmit={submit} noValidate>
         <h3>{isEdit ? "서버 수정" : "서버 추가"}</h3>
         <div className="form-grid">
           <div className="form-field">
@@ -61,31 +68,32 @@ export function ServerModal({ initial, onClose, onSaved }: Props) {
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="예: ProdApi"
-              required
             />
+            {fieldErrors.name && <div className="form-error">{fieldErrors.name}</div>}
           </div>
           <div className="form-field">
             <label>호스트</label>
-            <input value={host} onChange={(e) => setHost(e.target.value)} required />
+            <input value={host} onChange={(e) => setHost(e.target.value)} />
+            {fieldErrors.host && <div className="form-error">{fieldErrors.host}</div>}
           </div>
           <div className="form-field">
             <label>포트</label>
             <input
               type="number"
               value={port}
-              onChange={(e) => setPort(Number(e.target.value))}
+              onChange={(e) => setPort(e.target.value)}
               min={1}
               max={65535}
-              required
             />
+            {fieldErrors.port && <div className="form-error">{fieldErrors.port}</div>}
           </div>
           <div className="form-field">
             <label>사용자명</label>
             <input
               value={username}
               onChange={(e) => setUsername(e.target.value)}
-              required
             />
+            {fieldErrors.username && <div className="form-error">{fieldErrors.username}</div>}
           </div>
           <div className="form-field">
             <label>인증 방식</label>

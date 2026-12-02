@@ -1,9 +1,13 @@
-import { useEffect, useMemo, useState, type MouseEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { useModalBehavior } from "../hooks/useModalBehavior";
 import { open } from "@tauri-apps/plugin-dialog";
-import type { RemoteTextContent, Server } from "../types";
+import type { LinkedProgram, RemoteTextContent, Server } from "../types";
 import { api, runWithSessionSecret } from "../api";
 import { joinLocal, toNativeLocalPath } from "./fileManagerShared";
 import { TextViewerModal } from "./TextViewerModal";
+import { LinkedProgramModal } from "./LinkedProgramModal";
+import { loadLinkedPrograms, openWithLinkedProgram } from "../lib/linkedPrograms";
+import { toast } from "../lib/toast";
 
 /** Folder segment for local log downloads (`…/logs/<name>/<stamp>/`). */
 function localLogServerFolder(serverName: string) {
@@ -68,6 +72,12 @@ export function LogCollectPanel({
   const [textView, setTextView] = useState<RemoteTextContent | null>(null);
   const [textLoading, setTextLoading] = useState(false);
   const [editorMenuOpen, setEditorMenuOpen] = useState(false);
+  const [linkedPrograms, setLinkedPrograms] = useState<LinkedProgram[]>([]);
+  const [programPicker, setProgramPicker] = useState<{
+    filePath: string;
+    programId: string;
+    error: string;
+  } | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{
     x: number;
     y: number;
@@ -98,15 +108,32 @@ export function LogCollectPanel({
     }
   };
 
-  const openWithEditor = async (
-    path: string,
-    editor: "cursor" | "vscode" | "editplus",
-  ) => {
+  useEffect(() => {
+    let cancelled = false;
+    void loadLinkedPrograms()
+      .then((programs) => {
+        if (!cancelled) setLinkedPrograms(programs);
+      })
+      .catch(() => {
+        /* menu stays empty */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const openWithProgram = async (path: string, program: LinkedProgram) => {
     setEditorMenuOpen(false);
     try {
-      await api.openLocalWithEditor(toNativeLocalPath(path), editor);
+      const result = await openWithLinkedProgram(program, path);
+      if (result.ok) return;
+      setProgramPicker({
+        filePath: result.filePath,
+        programId: result.program.id,
+        error: result.error,
+      });
     } catch (e) {
-      window.alert(String(e));
+      toast.error(String(e));
     }
   };
 
@@ -146,13 +173,13 @@ export function LogCollectPanel({
     setCtxMenu(null);
     setTextLoading(true);
     try {
-      await runWithSessionSecret(server.id, () => api.sftpOpen(server.id));
+      await runWithSessionSecret(server, () => api.sftpOpen(server.id));
       const home = await api.sftpHome(server.id);
       const remotePath = `${home.replace(/\/$/, "")}/logs/${item.stamp}/${item.fileName}`;
       const content = await api.sftpReadText(server.id, remotePath);
       setTextView(content);
     } catch (e) {
-      window.alert(String(e));
+      toast.error(String(e));
     } finally {
       setTextLoading(false);
     }
@@ -275,9 +302,13 @@ export function LogCollectPanel({
     }
   };
 
+  const modalRef = useRef<HTMLDivElement>(null);
+  const { onBackdropClick } = useModalBehavior(modalRef, onClose);
+
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div className="modal-backdrop" onClick={onBackdropClick}>
       <div
+        ref={modalRef}
         className="modal log-collect-modal"
         role="dialog"
         aria-label="로그수집"
@@ -374,6 +405,20 @@ export function LogCollectPanel({
             >
               경로 저장
             </button>
+            {!collecting && outputs.length > 0 && !downloadAsk && (
+              <button
+                type="button"
+                className="btn"
+                disabled={busy}
+                onClick={() => {
+                  setWantDownload(true);
+                  setLocalSaveDir("");
+                  setDownloadAsk(outputs);
+                }}
+              >
+                다시 다운로드
+              </button>
+            )}
             {!collecting ? (
               <button
                 type="button"
@@ -533,36 +578,19 @@ export function LogCollectPanel({
                         role="menu"
                         onClick={(e) => e.stopPropagation()}
                       >
-                        <button
-                          type="button"
-                          className="context-menu-item"
-                          role="menuitem"
-                          onClick={() =>
-                            void openWithEditor(downloadPathFromStatus, "cursor")
-                          }
-                        >
-                          Cursor로 열기
-                        </button>
-                        <button
-                          type="button"
-                          className="context-menu-item"
-                          role="menuitem"
-                          onClick={() =>
-                            void openWithEditor(downloadPathFromStatus, "vscode")
-                          }
-                        >
-                          VS Code로 열기
-                        </button>
-                        <button
-                          type="button"
-                          className="context-menu-item"
-                          role="menuitem"
-                          onClick={() =>
-                            void openWithEditor(downloadPathFromStatus, "editplus")
-                          }
-                        >
-                          EditPlus로 열기
-                        </button>
+                        {linkedPrograms.map((program) => (
+                          <button
+                            key={program.id}
+                            type="button"
+                            className="context-menu-item"
+                            role="menuitem"
+                            onClick={() =>
+                              void openWithProgram(downloadPathFromStatus, program)
+                            }
+                          >
+                            {program.name}로 열기
+                          </button>
+                        ))}
                       </div>
                     )}
                   </div>
@@ -614,6 +642,20 @@ export function LogCollectPanel({
               열기 (텍스트)
             </button>
           </div>
+        )}
+
+        {programPicker && (
+          <LinkedProgramModal
+            mode="pick"
+            filePath={programPicker.filePath}
+            initialProgramId={programPicker.programId}
+            errorMessage={programPicker.error}
+            onClose={() => setProgramPicker(null)}
+            onOpened={() => {
+              setProgramPicker(null);
+              void loadLinkedPrograms().then(setLinkedPrograms);
+            }}
+          />
         )}
 
         {textView && (

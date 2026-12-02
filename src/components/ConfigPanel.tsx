@@ -16,6 +16,9 @@ import {
 import { api, runWithSessionSecret } from "../api";
 import type { Favorite, Server } from "../types";
 import { fileNameFromPath, formatSize, type FileEntry } from "./fileManagerShared";
+import { toast } from "../lib/toast";
+import { confirmDialog } from "../lib/confirm";
+import { useModalBehavior } from "../hooks/useModalBehavior";
 import {
   asciiToNative,
   draftToRaw,
@@ -104,7 +107,7 @@ export function ConfigPanel({ server, onClose }: Props) {
 
   const ensureSftp = useCallback(async () => {
     if (sftpReady.current) return;
-    await runWithSessionSecret(server.id, () => api.sftpOpen(server.id), "SFTP");
+    await runWithSessionSecret(server, () => api.sftpOpen(server.id), "SFTP");
     sftpReady.current = true;
   }, [server.id]);
 
@@ -210,17 +213,32 @@ export function ConfigPanel({ server, onClose }: Props) {
     setNativeDisplay(enabled);
   };
 
-  const closeEditor = () => {
-    if (dirty && !window.confirm("저장하지 않은 변경이 있습니다. 닫을까요?")) return;
+  const closeEditor = async () => {
+    if (dirty) {
+      const ok = await confirmDialog({
+        title: "수정 내용 버리기",
+        message: "저장하지 않은 변경이 있습니다. 닫을까요?",
+        danger: true,
+        confirmLabel: "닫기",
+      });
+      if (!ok) return;
+    }
     setEditor(null);
     setEditDraft("");
     setNativeDisplay(false);
   };
 
+  const editorModalRef = useRef<HTMLDivElement>(null);
+  const { onBackdropClick: onEditorBackdropClick } = useModalBehavior(
+    editorModalRef,
+    () => void closeEditor(),
+    { dirty, active: editor !== null },
+  );
+
   const saveEditor = async () => {
     if (!editor) return;
     if (editor.truncated) {
-      window.alert("파일이 잘린 상태(최대 2MB)라 저장할 수 없습니다.");
+      toast.error("파일이 잘린 상태(최대 2MB)라 저장할 수 없습니다.");
       return;
     }
     const raw = draftToRaw(editDraft, nativeDisplay, editor.path);
@@ -555,8 +573,9 @@ export function ConfigPanel({ server, onClose }: Props) {
       )}
 
       {editor && (
-        <div className="modal-backdrop" onClick={closeEditor}>
+        <div className="modal-backdrop" onClick={onEditorBackdropClick}>
           <div
+            ref={editorModalRef}
             className="modal cfg-edit-modal"
             role="dialog"
             aria-label="설정 파일 수정"
@@ -573,19 +592,19 @@ export function ConfigPanel({ server, onClose }: Props) {
                   {dirty ? " · 수정됨" : ""}
                 </span>
               </div>
-              <button type="button" className="icon-btn" onClick={closeEditor} title="닫기">
+              <button type="button" className="icon-btn" onClick={() => void closeEditor()} title="닫기">
                 ×
               </button>
             </div>
 
             <div className="cfg-edit-toolbar">
               <span className="rlv-line-badge">
-                Lines: <strong>{lineCount}</strong>
+                줄 수: <strong>{lineCount}</strong>
               </span>
               <div className="rlv-search-wrap">
                 <input
                   className="rlv-search"
-                  placeholder="Find in file…"
+                  placeholder="파일 내 검색…"
                   value={editSearch}
                   onChange={(e) => setEditSearch(e.target.value)}
                   onKeyDown={(e) => {
@@ -650,7 +669,7 @@ export function ConfigPanel({ server, onClose }: Props) {
                 {favoritePaths.has(editor.path) ? "★ 즐겨찾기됨" : "☆ 즐겨찾기"}
               </button>
               <div className="cfg-edit-footer-right">
-                <button type="button" className="btn" onClick={closeEditor} disabled={saving}>
+                <button type="button" className="btn" onClick={() => void closeEditor()} disabled={saving}>
                   취소
                 </button>
                 <button

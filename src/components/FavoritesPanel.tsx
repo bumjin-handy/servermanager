@@ -1,5 +1,6 @@
 import { FormEvent, useEffect, useState } from "react";
 import { api } from "../api";
+import { EditFavoriteModal } from "./EditFavoriteModal";
 import type { Favorite, FavoriteType } from "../types";
 
 export type FavoriteRunTarget = "current" | "new";
@@ -17,6 +18,7 @@ export function FavoritesPanel({ serverId, onRunCommand, onGoPath }: Props) {
   const [type, setType] = useState<FavoriteType>("command");
   const [runTarget, setRunTarget] = useState<FavoriteRunTarget>("current");
   const [error, setError] = useState<string | null>(null);
+  const [editing, setEditing] = useState<Favorite | null>(null);
 
   const reload = async () => {
     try {
@@ -159,12 +161,25 @@ export function FavoritesPanel({ serverId, onRunCommand, onGoPath }: Props) {
                 {runTarget === "new" ? "새 창 이동" : "이동"}
               </button>
             )}
+            <button className="btn" type="button" onClick={() => setEditing(item)}>
+              편집
+            </button>
             <button className="btn danger" type="button" onClick={() => void remove(item.id)}>
               삭제
             </button>
           </div>
         ))}
       </div>
+      {editing && (
+        <EditFavoriteModal
+          item={editing}
+          onClose={() => setEditing(null)}
+          onSaved={() => {
+            setEditing(null);
+            void reload();
+          }}
+        />
+      )}
     </div>
   );
 }

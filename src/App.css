@@ -209,6 +209,11 @@ button {
   border-color: var(--accent);
 }
 
+.form-error {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--danger);
+}
 .context-menu {
   position: fixed;
   z-index: 100;
@@ -506,6 +511,7 @@ button {
 }
 
 .panel-toolbar input,
+.server-filter,
 .form-field input,
 .form-field select,
 .form-field textarea {
@@ -524,6 +530,7 @@ button {
 }
 
 .panel-toolbar input:focus,
+.server-filter:focus,
 .form-field input:focus,
 .form-field select:focus,
 .form-field textarea:focus {
@@ -691,6 +698,7 @@ button {
 }
 
 .fm-fav-go,
+.fm-fav-edit,
 .fm-fav-del {
   border: none;
   background: transparent;
@@ -718,6 +726,14 @@ button {
   padding: 3px 6px;
 }
 
+.fm-fav-edit {
+  border-left: 1px solid var(--border);
+  color: var(--text-muted);
+}
+.fm-fav-edit:hover {
+  background: var(--accent-dim);
+  color: var(--accent);
+}
 .fm-fav-del:hover {
   background: rgba(248, 81, 73, 0.2);
   color: #f85149;
@@ -836,6 +852,19 @@ button {
   background: var(--bg-hover);
 }
 
+.fm-table th.sortable {
+  cursor: pointer;
+  user-select: none;
+}
+
+.fm-table tbody tr {
+  user-select: none;
+}
+
+.fm-table-wrap:focus {
+  outline: none;
+}
+
 .fm-table tbody tr.selected {
   background: var(--accent-dim);
 }
@@ -850,8 +879,14 @@ button {
   font-variant-numeric: tabular-nums;
 }
 
+.fm-table .col-modified {
+  width: 22%;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
 .fm-table .col-type {
-  width: 25%;
+  width: 12%;
   color: var(--text-muted);
 }
 
@@ -2411,21 +2446,23 @@ button {
   flex: 1;
   min-height: 0;
   min-width: 0;
-  overflow: auto;
-  padding: 4px 0;
+  position: relative;
+  overflow: hidden;
   font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
   font-size: 12px;
   line-height: 1.5;
 }
 
-.rlv-lines-body {
-  min-width: 100%;
+/* react-window List: 부모를 가득 채우고 자체적으로 스크롤한다. */
+.rlv-list {
+  overflow-x: auto;
 }
 
 .rlv-line {
   display: flex;
   gap: 6px;
-  padding: 1px 10px;
+  padding: 0 10px;
+  box-sizing: border-box;
   border-radius: 2px;
 }
 
@@ -2480,7 +2517,7 @@ button {
   word-break: keep-all;
 }
 
-.rlv-lines.is-word-wrap {
+.rlv-lines.is-word-wrap .rlv-list {
   overflow-x: hidden;
 }
 
@@ -2488,17 +2525,6 @@ button {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   word-break: break-word;
-}
-
-.rlv-lines.is-no-wrap {
-  overflow-x: auto;
-  overflow-y: auto;
-}
-
-.rlv-lines.is-no-wrap .rlv-lines-body {
-  display: inline-block;
-  width: max-content;
-  min-width: 100%;
 }
 
 .rlv-lines.is-no-wrap .rlv-line {
@@ -3180,5 +3206,115 @@ button {
 }
 
 .aichat-status-err {
+  color: #ffb4b0;
+}
+
+.toast-host {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 3000;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 420px;
+}
+.toast {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius);
+  color: var(--text);
+  font-size: 13px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+}
+.toast-success { border-left-color: var(--success); }
+.toast-error { border-left-color: var(--danger); }
+.toast-message { flex: 1; white-space: pre-wrap; word-break: break-word; }
+.toast-close {
+  background: none;
+  border: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 16px;
+  line-height: 1;
+}
+
+.status-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--text-muted);
+}
+.status-dot.ready {
+  background: #3fb950;
+}
+.status-dot.connecting {
+  background: #d29922;
+}
+.status-dot.error {
+  background: #f85149;
+}
+.status-dot.closed {
+  background: var(--text-muted);
+}
+.status-banner.interactive {
+  pointer-events: auto;
+}
+.status-banner-content {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  text-align: center;
+  padding: 0 16px;
+}
+
+.fm-transfers {
+  border-top: 1px solid var(--border);
+  background: var(--bg-elevated);
+  max-height: 160px;
+  overflow-y: auto;
+  font-size: 12px;
+}
+.fm-transfers-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 10px;
+}
+.fm-transfers-list {
+  list-style: none;
+  margin: 0;
+  padding: 0 10px 6px;
+}
+.fm-transfer {
+  display: grid;
+  grid-template-columns: 16px minmax(80px, 1fr) 120px 40px minmax(90px, 180px) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0;
+}
+.fm-transfer-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fm-transfer progress {
+  width: 100%;
+}
+.fm-transfer-meta {
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fm-transfer-failed .fm-transfer-meta {
   color: #ffb4b0;
 }

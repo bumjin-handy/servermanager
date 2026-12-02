@@ -1,3 +1,4 @@
+import { useModalBehavior } from "../hooks/useModalBehavior";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api } from "../api";
@@ -130,9 +131,13 @@ export function ApprovalIniDocsPanel({ onClose }: Props) {
 
   const showGlobal = searchAll && Boolean(query.trim());
 
+  const modalRef = useRef<HTMLDivElement>(null);
+  const { onBackdropClick } = useModalBehavior(modalRef, onClose);
+
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div className="modal-backdrop" onClick={onBackdropClick}>
       <div
+        ref={modalRef}
         className="modal ini-docs-modal"
         role="dialog"
         aria-label="결재INI설명"

@@ -1,5 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useModalBehavior } from "../hooks/useModalBehavior";
 import type { LinkedProgram } from "../types";
+import { confirmDialog } from "../lib/confirm";
 import {
   DEFAULT_LINKED_PROGRAMS,
   createCustomLinkedProgram,
@@ -78,7 +80,13 @@ export function LinkedProgramModal({
   };
 
   const removeProgram = async (program: LinkedProgram) => {
-    if (!window.confirm(`"${program.name}" 연결을 목록에서 삭제할까요?`)) return;
+    const ok = await confirmDialog({
+      title: "연결 삭제",
+      message: `"${program.name}" 연결을 목록에서 삭제할까요?`,
+      danger: true,
+      confirmLabel: "삭제",
+    });
+    if (!ok) return;
     setError(null);
     setStatus(null);
     try {
@@ -171,9 +179,13 @@ export function LinkedProgramModal({
     await openSelected({ ...program, executablePath: path }, false);
   };
 
+  const modalRef = useRef<HTMLDivElement>(null);
+  const { onBackdropClick } = useModalBehavior(modalRef, onClose);
+
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div className="modal-backdrop" onClick={onBackdropClick}>
       <div
+        ref={modalRef}
         className="modal linked-program-modal"
         role="dialog"
         aria-label={mode === "pick" ? "연결 프로그램 선택" : "연결 프로그램 관리"}

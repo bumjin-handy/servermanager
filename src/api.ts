@@ -1,8 +1,16 @@
 import { invoke } from "@tauri-apps/api/core";
+import { v4 as uuid } from "uuid";
+import {
+  createSecretPrompter,
+  type SecretPromptRequest,
+  type SecretPromptResult,
+  type SecretTarget,
+} from "./lib/secretPrompt";
 import type {
   Favorite,
   FavoriteType,
   AppSettingsView,
+  AiProvider,
   LinkedProgram,
   RemoteFileEntry,
   RemoteTextContent,
@@ -50,11 +58,20 @@ export const api = {
   deleteFavorite: (id: string) => invoke<void>("delete_favorite", { id }),
 
   getAppSettings: () => invoke<AppSettingsView>("get_app_settings"),
-  saveAppSettings: (input: {
-    defaultEnvDir: string;
-    aiBaseUrl: string;
-    aiModel: string;
-  }) => invoke<void>("save_app_settings", { input }),
+  saveAppSettings: (input: { defaultEnvDir: string }) =>
+    invoke<void>("save_app_settings", { input }),
+
+  listAiProviders: () => invoke<AiProvider[]>("list_ai_providers"),
+  getActiveAiProviderId: () => invoke<string>("get_active_ai_provider_id"),
+  upsertAiProvider: (input: {
+    id?: string;
+    name: string;
+    baseUrl: string;
+    model: string;
+  }) => invoke<AiProvider>("upsert_ai_provider", { input }),
+  deleteAiProvider: (id: string) => invoke<void>("delete_ai_provider", { id }),
+  setActiveAiProvider: (id: string) =>
+    invoke<void>("set_active_ai_provider", { id }),
   getApprovalIniDocsPath: () => invoke<string>("get_approval_ini_docs_path"),
   setApprovalIniDocsPath: (path: string) =>
     invoke<void>("set_approval_ini_docs_path", { path }),
@@ -70,6 +87,10 @@ export const api = {
   sshResize: (sessionId: string, cols: number, rows: number) =>
     invoke<void>("ssh_resize", { sessionId, cols, rows }),
   sshClose: (sessionId: string) => invoke<void>("ssh_close", { sessionId }),
+  /** Run a command on a PTY-less exec channel; output arrives as `log-stream-output`. */
+  sshExecStream: (serverId: string, streamId: string, command: string) =>
+    invoke<void>("ssh_exec_stream", { serverId, streamId, command }),
+  sshExecStop: (streamId: string) => invoke<void>("ssh_exec_stop", { streamId }),
 
   sftpOpen: (serverId: string) => invoke<void>("sftp_open", { serverId }),
   sftpClose: (serverId: string) => invoke<void>("sftp_close", { serverId }),
@@ -78,16 +99,51 @@ export const api = {
     invoke<RemoteFileEntry[]>("sftp_list", { serverId, path }),
   sftpReadText: (serverId: string, path: string) =>
     invoke<RemoteTextContent>("sftp_read_text", { serverId, path }),
+  sftpReadTail: (serverId: string, path: string, maxBytes: number) =>
+    invoke<RemoteTextContent>("sftp_read_tail", { serverId, path, maxBytes }),
   sftpWriteText: (serverId: string, path: string, content: string) =>
     invoke<void>("sftp_write_text", { serverId, path, content }),
-  sftpDownload: (serverId: string, remotePath: string, localPath: string) =>
-    invoke<void>("sftp_download", { serverId, remotePath, localPath }),
-  sftpUpload: (serverId: string, localPath: string, remotePath: string) =>
-    invoke<void>("sftp_upload", { serverId, localPath, remotePath }),
+  sftpDownload: (
+    serverId: string,
+    remotePath: string,
+    localPath: string,
+    transferId: string = uuid(),
+  ) => invoke<void>("sftp_download", { serverId, remotePath, localPath, transferId }),
+  sftpUpload: (
+    serverId: string,
+    localPath: string,
+    remotePath: string,
+    transferId: string = uuid(),
+  ) => invoke<void>("sftp_upload", { serverId, localPath, remotePath, transferId }),
+  sftpUploadDir: (
+    serverId: string,
+    localPath: string,
+    remotePath: string,
+    transferId: string = uuid(),
+  ) => invoke<void>("sftp_upload_dir", { serverId, localPath, remotePath, transferId }),
+  sftpDownloadDir: (
+    serverId: string,
+    remotePath: string,
+    localPath: string,
+    transferId: string = uuid(),
+  ) => invoke<void>("sftp_download_dir", { serverId, remotePath, localPath, transferId }),
+  sftpCancelTransfer: (transferId: string) =>
+    invoke<boolean>("sftp_cancel_transfer", { transferId }),
   parentRemotePath: (path: string) =>
     invoke<string>("parent_remote_path", { path }),
   localHome: () => invoke<string>("local_home"),
   localMkdir: (path: string) => invoke<void>("local_mkdir", { path }),
+  localRename: (from: string, to: string) => invoke<void>("local_rename", { from, to }),
+  localRemove: (path: string, recursive: boolean) =>
+    invoke<void>("local_remove", { path, recursive }),
+  localCount: (path: string) => invoke<number>("local_count", { path }),
+  sftpMkdir: (serverId: string, path: string) => invoke<void>("sftp_mkdir", { serverId, path }),
+  sftpRename: (serverId: string, from: string, to: string) =>
+    invoke<void>("sftp_rename", { serverId, from, to }),
+  sftpRemove: (serverId: string, path: string, recursive: boolean) =>
+    invoke<void>("sftp_remove", { serverId, path, recursive }),
+  sftpCount: (serverId: string, path: string) =>
+    invoke<number>("sftp_count", { serverId, path }),
   localWriteText: (path: string, content: string) =>
     invoke<void>("local_write_text", { path, content }),
   localDrives: () => invoke<RemoteFileEntry[]>("local_drives"),
@@ -109,6 +165,7 @@ export const api = {
   hasAiApiKey: () => invoke<boolean>("has_ai_api_key"),
   aiChatStream: (requestId: string, messages: ChatMessage[]) =>
     invoke<void>("ai_chat_stream", { requestId, messages }),
+  aiCancel: (requestId: string) => invoke<boolean>("ai_cancel", { requestId }),
 };
 
 export function isSecretRequired(error: unknown) {
@@ -125,76 +182,54 @@ export function isAuthFailed(error: unknown) {
   return String(error).includes(AUTH_FAILED);
 }
 
-let promptHandler:
-  | ((label: string, remember: boolean) => Promise<{ value: string; remember: boolean }>)
-  | null = null;
-
+let promptHandler: ((req: SecretPromptRequest) => Promise<SecretPromptResult>) | null = null;
 export function registerPromptHandler(
-  handler: (label: string, remember: boolean) => Promise<{ value: string; remember: boolean }>,
+  handler: (req: SecretPromptRequest) => Promise<SecretPromptResult>,
 ) {
   promptHandler = handler;
 }
-
-export async function promptForSessionSecret(
-  serverId: string,
-  label = "SSH 암호 또는 개인키",
+const prompter = createSecretPrompter({
+  show: (req) => {
+    if (!promptHandler) return Promise.reject(new Error("자격 증명 입력 창을 사용할 수 없습니다."));
+    return promptHandler(req);
+  },
+  save: (serverId, value, remember) => api.setSessionSecret(serverId, value, remember),
+});
+export function promptForSessionSecret(
+  target: SecretTarget,
+  purpose?: string,
+  retry?: { attempt: number; max: number },
 ) {
-  if (promptHandler) {
-    try {
-      const { value, remember } = await promptHandler(label, false);
-      await api.setSessionSecret(serverId, value, remember);
-      return;
-    } catch (err) {
-      throw new Error("자격 증명 입력이 취소되었습니다.");
-    }
-  }
-
-  const secret = window.prompt(
-    `${label}를 입력하세요.\n입력값은 현재 앱 실행 중 메모리에만 저장됩니다.`,
-  );
-  if (!secret?.trim()) {
-    throw new Error("자격 증명 입력이 취소되었습니다.");
-  }
-  await api.setSessionSecret(serverId, secret, false);
+  return prompter.prompt(target, purpose, retry);
 }
-
 export async function runWithSessionSecret<T>(
-  serverId: string,
+  target: SecretTarget,
   action: () => Promise<T>,
-  label?: string,
+  purpose?: string,
 ): Promise<T> {
   let attempt = 0;
   const maxAttempts = 3;
-
   while (true) {
     try {
       return await action();
     } catch (e) {
       if (isSecretRequired(e)) {
-        await promptForSessionSecret(serverId, label);
+        await promptForSessionSecret(target, purpose);
         continue;
       }
-
       if (isAuthFailed(e)) {
         attempt++;
+        await api.clearSessionSecret(target.id);
         if (attempt >= maxAttempts) {
-          await api.clearSessionSecret(serverId);
           throw new Error("SSH 인증 실패 횟수가 3회를 초과하였습니다.");
         }
-        await api.clearSessionSecret(serverId);
-        await promptForSessionSecret(
-          serverId,
-          `${label} (인증 실패, ${attempt}/${maxAttempts}회 재시도 중)`
-        );
+        await promptForSessionSecret(target, undefined, { attempt, max: maxAttempts });
         continue;
       }
-
       throw e;
     }
   }
-}
-
-let aiPromptHandler: ((label: string) => Promise<string>) | null = null;
+}let aiPromptHandler: ((label: string) => Promise<string>) | null = null;
 
 export function registerAiPromptHandler(handler: (label: string) => Promise<string>) {
   aiPromptHandler = handler;
@@ -211,15 +246,8 @@ export async function promptForAiApiKey(label = "AI API 키 (TokenRouter 등)") 
     }
   }
 
-  const key = window.prompt(
-    `${label}를 입력하세요.\n입력값은 현재 앱 실행 중 메모리에만 저장됩니다.`,
-  );
-  if (!key?.trim()) {
-    throw new Error("API 키 입력이 취소되었습니다.");
-  }
-  await api.setAiApiKey(key);
+  throw new Error("API 키 입력 창을 사용할 수 없습니다.");
 }
-
 export async function runWithAiApiKey<T>(
   action: () => Promise<T>,
   label?: string,

@@ -1,3 +1,4 @@
+import { useModalBehavior } from "../hooks/useModalBehavior";
 import {
   useEffect,
   useMemo,
@@ -442,7 +443,7 @@ export function SqlBindPanel({ onClose, initialLogText = null }: Props) {
         onClick={(e) => toggleExternalMenu(target, e, disabled)}
       >
         {target === "result" ? (
-          <>연결 ↗</>
+          <>연결 ▾</>
         ) : (
           <svg
             xmlns="http://www.w3.org/2000/svg"
@@ -528,10 +529,14 @@ export function SqlBindPanel({ onClose, initialLogText = null }: Props) {
     );
   };
 
+  const modalRef = useRef<HTMLDivElement>(null);
+  const { onBackdropClick } = useModalBehavior(modalRef, onClose);
+
   return (
     <>
-      <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-backdrop" onClick={onBackdropClick}>
       <div
+        ref={modalRef}
         className="modal sqlbind-modal"
         role="dialog"
         aria-label="SQL Bind"

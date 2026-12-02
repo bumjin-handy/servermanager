@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { useModalBehavior } from "../hooks/useModalBehavior";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openPath } from "@tauri-apps/plugin-opener";
 import type { Server } from "../types";
@@ -44,7 +45,7 @@ export function ApprovalToolPanel({ server, onClose }: Props) {
 
     setBusy(true);
     try {
-      await runWithSessionSecret(server.id, () => api.sftpOpen(server.id));
+      await runWithSessionSecret(server, () => api.sftpOpen(server.id));
       const home = await api.sftpHome(server.id);
       setPathInfo(parsed);
       setDirPath(buildSancboxAbsolutePath(home, parsed.dirRelativePath));
@@ -73,7 +74,7 @@ export function ApprovalToolPanel({ server, onClose }: Props) {
     const localDir = toNativeLocalPath(selected);
     setBusy(true);
     try {
-      await runWithSessionSecret(server.id, () => api.sftpOpen(server.id));
+      await runWithSessionSecret(server, () => api.sftpOpen(server.id));
       const entries = await api.sftpList(server.id, dirPath);
       const files = entries.filter(
         (e) =>
@@ -117,9 +118,13 @@ export function ApprovalToolPanel({ server, onClose }: Props) {
     }
   };
 
+  const modalRef = useRef<HTMLDivElement>(null);
+  const { onBackdropClick } = useModalBehavior(modalRef, onClose);
+
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div className="modal-backdrop" onClick={onBackdropClick}>
       <div
+        ref={modalRef}
         className="modal approval-modal"
         role="dialog"
         aria-label="결재Tool"

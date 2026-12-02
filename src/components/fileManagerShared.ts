@@ -9,6 +9,7 @@ export type FileEntry = {
   path: string;
   isDir: boolean;
   size: number;
+  modified?: number | null;
 };
 
 export type RemoteDragPayload = {
@@ -26,6 +27,14 @@ export function formatSize(n: number) {
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
   return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+
+/** Epoch seconds → local "YYYY-MM-DD HH:mm"; empty when unknown. */
+export function formatModified(sec?: number | null) {
+  if (sec == null) return "";
+  const d = new Date(sec * 1000);
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
 export function fileNameFromPath(p: string) {
@@ -59,6 +68,28 @@ export function joinLocal(dir: string, name: string) {
   const base = toNativeLocalPath(dir).replace(/[/\\]+$/, "");
   const sep = isWindowsOs() ? "\\" : "/";
   return `${base}${sep}${name}`;
+}
+
+export const MULTI_DRAG_MIME = "application/x-servermanager-multi-files";
+
+export type MultiDragPayload = {
+  source: "local" | "remote";
+  items: { path: string; name: string; isDir?: boolean }[];
+};
+
+export function encodeMultiDrag(payload: MultiDragPayload) {
+  return JSON.stringify(payload);
+}
+
+export function parseMultiDrag(raw: string): MultiDragPayload | null {
+  try {
+    const v = JSON.parse(raw) as MultiDragPayload;
+    if ((v?.source !== "local" && v?.source !== "remote") || !Array.isArray(v.items)) return null;
+    const items = v.items.filter((i) => i && typeof i.path === "string" && i.path);
+    return items.length > 0 ? { source: v.source, items } : null;
+  } catch {
+    return null;
+  }
 }
 
 export function encodeLocalDrag(path: string) {

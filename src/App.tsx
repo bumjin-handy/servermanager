@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Group, Panel, Separator } from "react-resizable-panels";
 import { v4 as uuid } from "uuid";
 import { api, runWithSessionSecret, registerPromptHandler, registerAiPromptHandler } from "./api";
@@ -20,21 +20,36 @@ import { LinkedProgramModal } from "./components/LinkedProgramModal";
 import { SqlBindPanel } from "./components/SqlBindPanel";
 import { ApprovalToolPanel } from "./components/ApprovalToolPanel";
 import { ApprovalIniDocsPanel } from "./components/ApprovalIniDocsPanel";
+import { sessionRegistry } from "./lib/sessionRegistry";
+import { aggregateServerStatus } from "./lib/sessionStatus";
+import { nextTerminalNumber } from "./lib/terminalKeys";
+import {
+  cloneServerInput,
+  deleteServerMessage,
+  filterServers,
+  isFreshWorkspace,
+} from "./lib/serverList";
+import { SessionStatusDot, StatusDot } from "./components/StatusDot";
+import { useSessionStatusVersion } from "./hooks/useSessionStatusVersion";
 import { TerminalPane, sendCtrlC, writeToSession } from "./components/TerminalPane";
 import { joinLocal, toNativeLocalPath } from "./components/fileManagerShared";
-import type { ChatMessage, Server, WorkspacePane } from "./types";
+import type { AuthType, ChatMessage, Server, WorkspacePane } from "./types";
 import { openPath } from "@tauri-apps/plugin-opener";
 import "./App.css";
+import { ToastHost } from "./components/ToastHost";
+import { ConfirmDialog } from "./components/ConfirmDialog";
+import { ToolbarMenu, type ToolbarMenuItem } from "./components/ToolbarMenu";
+import { useGlobalShortcuts } from "./hooks/useGlobalShortcuts";
+import { SHORTCUT_LABEL, withShortcut } from "./lib/shortcuts";
+import { toast } from "./lib/toast";
+import { confirmDialog } from "./lib/confirm";
+import { closeFiles, closeOverlay, openOverlay, toggleOverlay, type OverlayKind } from "./lib/overlay";
 
 interface ServerWorkspace {
   panes: WorkspacePane[];
   activePaneId: string | null;
-  fileManagerOpen: boolean;
-  logViewerOpen: boolean;
-  configOpen: boolean;
-  aiChatOpen: boolean;
+  overlay: OverlayKind | null;
   aiMessages: ChatMessage[];
-  logCollectOpen: boolean;
   logCollecting: boolean;
   logOutputs: LogCollectOutput[];
   logCollectStatus: string | null;
@@ -64,12 +79,8 @@ function createEmptyWorkspace(): ServerWorkspace {
   return {
     panes: [term],
     activePaneId: term.id,
-    fileManagerOpen: false,
-    logViewerOpen: false,
-    configOpen: false,
-    aiChatOpen: false,
+    overlay: null,
     aiMessages: [],
-    logCollectOpen: false,
     logCollecting: false,
     logOutputs: [],
     logCollectStatus: null,
@@ -89,6 +100,11 @@ function App() {
   const [servers, setServers] = useState<Server[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [workspaces, setWorkspaces] = useState<Record<string, ServerWorkspace>>({});
+  /** Servers whose FilesPane was opened once; it stays mounted (hidden) so SFTP and folders persist. */
+  const filesMountedRef = useRef<Set<string>>(new Set());
+  /** When a click first created each server's workspace; lets a double-click skip its extra terminal. */
+  const workspaceCreatedAtRef = useRef<Map<string, number>>(new Map());
+  const [serverFilter, setServerFilter] = useState("");
   const [showServerModal, setShowServerModal] = useState(false);
   const [editingServer, setEditingServer] = useState<Server | null>(null);
   const [showSettings, setShowSettings] = useState(false);
@@ -104,7 +120,7 @@ function App() {
 
   const [secretPrompt, setSecretPrompt] = useState<{
     label: string;
-    remember: boolean;
+    authType: AuthType;
     resolve: (val: { value: string; remember: boolean }) => void;
     reject: (err: Error) => void;
   } | null>(null);
@@ -115,9 +131,9 @@ function App() {
   } | null>(null);
 
   useEffect(() => {
-    registerPromptHandler((label, remember) => {
+    registerPromptHandler(({ label, target }) => {
       return new Promise<{ value: string; remember: boolean }>((resolve, reject) => {
-        setSecretPrompt({ label, remember, resolve, reject });
+        setSecretPrompt({ label, authType: target.authType, resolve, reject });
       });
     });
     registerAiPromptHandler((label) => {
@@ -132,14 +148,26 @@ function App() {
     [servers, selectedId],
   );
 
+  const filteredServers = useMemo(
+    () => filterServers(servers, serverFilter),
+    [servers, serverFilter],
+  );
+
   const ws = selectedId ? workspaces[selectedId] : undefined;
+  useSessionStatusVersion();
+  const serverStatus = (serverId: string) =>
+    aggregateServerStatus(
+      (workspaces[serverId]?.panes ?? []).flatMap((p) => (p.sessionId ? [p.sessionId] : [])),
+      (id) => sessionRegistry.getStatus(id),
+    );
   const panes = ws?.panes ?? [];
   const activePaneId = ws?.activePaneId ?? null;
-  const fileManagerOpen = ws?.fileManagerOpen ?? false;
-  const logViewerOpen = ws?.logViewerOpen ?? false;
-  const configOpen = ws?.configOpen ?? false;
-  const aiChatOpen = ws?.aiChatOpen ?? false;
-  const logCollectOpen = ws?.logCollectOpen ?? false;
+  const overlay = ws?.overlay ?? null;
+  const fileManagerOpen = overlay === "files";
+  const logViewerOpen = overlay === "logViewer";
+  const configOpen = overlay === "config";
+  const aiChatOpen = overlay === "ai";
+  const logCollectOpen = overlay === "logCollect";
   const logCollecting = ws?.logCollecting ?? false;
   const logOutputs = ws?.logOutputs ?? [];
   const logCollectStatus = ws?.logCollectStatus ?? null;
@@ -210,6 +238,9 @@ function App() {
   }, [selectedId]);
 
   const openWorkspaceFor = (server: Server) => {
+    if (!workspaces[server.id] && !workspaceCreatedAtRef.current.has(server.id)) {
+      workspaceCreatedAtRef.current.set(server.id, Date.now());
+    }
     setWorkspaces((prev) =>
       prev[server.id] ? prev : { ...prev, [server.id]: createEmptyWorkspace() },
     );
@@ -218,11 +249,11 @@ function App() {
 
   const addTerminalFor = (serverId: string) => {
     patchWorkspace(serverId, (current) => {
-      const count = current.panes.filter((p) => p.kind === "terminal").length + 1;
+      const count = nextTerminalNumber(current.panes.map((p) => p.title));
       const pane = createTerminalPane(count);
       return {
         ...current,
-        fileManagerOpen: false,
+        overlay: closeFiles(current.overlay),
         panes: [...current.panes, pane],
         activePaneId: pane.id,
       };
@@ -237,21 +268,20 @@ function App() {
   /** Select server and open a new terminal pane (sidebar double-click). */
   const openNewTerminalFor = (server: Server) => {
     setSelectedId(server.id);
+    // The first click of this double-click already created a workspace with a default terminal.
+    if (isFreshWorkspace(workspaceCreatedAtRef.current.get(server.id), Date.now())) return;
     addTerminalFor(server.id);
   };
 
   const toggleFileManager = () => {
-    patchSelected((current) => ({
-      ...current,
-      fileManagerOpen: !current.fileManagerOpen,
-    }));
+    patchSelected((current) => toggleOverlay(current, "files"));
   };
 
   const addFavoritesPane = () => {
     patchSelected((current) => {
       const existing = current.panes.find((p) => p.kind === "favorites");
       if (existing) {
-        return { ...current, fileManagerOpen: false, activePaneId: existing.id };
+        return { ...current, overlay: closeFiles(current.overlay), activePaneId: existing.id };
       }
       const pane: WorkspacePane = {
         id: uuid(),
@@ -260,7 +290,7 @@ function App() {
       };
       return {
         ...current,
-        fileManagerOpen: false,
+        overlay: closeFiles(current.overlay),
         panes: [...current.panes, pane],
         activePaneId: pane.id,
       };
@@ -307,7 +337,7 @@ function App() {
       }));
       return;
     }
-    patchSelected((current) => ({ ...current, fileManagerOpen: false }));
+    patchSelected((current) => ({ ...current, overlay: closeFiles(current.overlay) }));
     await saveLogPaths(paths);
 
     const stamp = new Date();
@@ -318,8 +348,20 @@ function App() {
     );
     const sessionIds = ensureParallelLogTerminals(plan.map((p) => p.paneTitle));
 
-    // Wait for all SSH sessions to connect, then start all tails in parallel
-    await sleep(1500 + sessionIds.length * 250);
+    // Wait until every SSH session reports ready, then start all tails in parallel
+    try {
+      await Promise.all(sessionIds.map((id) => sessionRegistry.waitForReady(id)));
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      toast.error(`로그 수집을 시작하지 못했습니다: ${msg}`);
+      patchSelected((current) => ({
+        ...current,
+        logCollecting: false,
+        logCollectStatus: `로그 수집 시작 실패: ${msg}`,
+        logCollectError: true,
+      }));
+      return;
+    }
     await Promise.all(
       plan.map((p, i) => writeToSession(sessionIds[i]!, p.command, true)),
     );
@@ -371,7 +413,7 @@ function App() {
       logCollectError: false,
     }));
     try {
-      await runWithSessionSecret(selected.id, () => api.sftpOpen(selected.id));
+      await runWithSessionSecret(selected, () => api.sftpOpen(selected.id));
       const remoteHome = await api.sftpHome(selected.id);
       const dir = toNativeLocalPath(localDir).replace(/[/\\]+$/, "");
       await api.localMkdir(dir);
@@ -424,6 +466,8 @@ function App() {
 
     // Ctrl+C to every collect session in parallel
     await Promise.all(sessionIds.map((id) => sendCtrlC(id)));
+    // No remote ack exists for Ctrl+C on a PTY; a short delay lets the signal
+    // reach the shell before the second Ctrl+C and before the panes are closed.
     await sleep(120);
     await Promise.all(sessionIds.map((id) => sendCtrlC(id)));
     await sleep(300);
@@ -448,12 +492,20 @@ function App() {
     const closing = current?.panes.find((p) => p.id === id);
     if (closing && isLogCollectPane(closing) && current?.logCollecting) {
       void (async () => {
+        const ok = await confirmDialog({
+          title: "로그 수집 중지",
+          message:
+            "이 터미널을 닫으면 모든 로그 수집이 끝납니다. 수집을 끝내고 닫을까요?",
+          danger: true,
+          confirmLabel: "수집 끝내기",
+        });
+        if (!ok) return;
         const outs = await stopLogCollect();
         if (outs.length > 0) {
           patchSelected((wsState) => ({
             ...wsState,
             pendingDownload: outs,
-            logCollectOpen: true,
+            overlay: "logCollect",
           }));
         }
       })();
@@ -472,18 +524,23 @@ function App() {
 
   const openNewTerminalSession = async (): Promise<string | null> => {
     if (!selectedId) return null;
-    const count =
-      (workspaces[selectedId]?.panes.filter((p) => p.kind === "terminal").length ?? 0) + 1;
+    const count = nextTerminalNumber((workspaces[selectedId]?.panes ?? []).map((p) => p.title));
     const pane = createTerminalPane(count);
     patchSelected((current) => ({
       ...current,
-      fileManagerOpen: false,
+      overlay: closeFiles(current.overlay),
       panes: [...current.panes, pane],
       activePaneId: pane.id,
     }));
-    // Allow SSH session to connect before sending commands
-    await sleep(1500);
-    return pane.sessionId ?? null;
+    const sessionId = pane.sessionId ?? null;
+    if (!sessionId) return null;
+    try {
+      await sessionRegistry.waitForReady(sessionId);
+    } catch (e) {
+      toast.error(`새 터미널 연결 실패: ${e instanceof Error ? e.message : String(e)}`);
+      return null;
+    }
+    return sessionId;
   };
 
   const onRunCommand = (
@@ -523,7 +580,7 @@ function App() {
       const home = await api.localHome();
       await openPath(toNativeLocalPath(home));
     } catch (e) {
-      window.alert(`로컬 탐색기를 열 수 없습니다.\n${String(e)}`);
+      toast.error(`로컬 탐색기를 열 수 없습니다.\n${String(e)}`);
     }
   };
 
@@ -551,22 +608,79 @@ function App() {
     setWorkspaces((prev) => {
       const next = { ...prev };
       delete next[serverId];
+      filesMountedRef.current.delete(serverId);
       return next;
     });
   };
 
   const deleteSelectedServer = async () => {
     if (!selected) return;
-    if (!window.confirm(`"${selected.name}" 서버를 삭제할까요?`)) return;
+    const current = workspaces[selected.id];
+    const ok = await confirmDialog({
+      title: "서버 삭제",
+      message: deleteServerMessage(selected.name, {
+        terminals: current?.panes.filter((p) => p.kind === "terminal").length ?? 0,
+        collecting: current?.logCollecting ?? false,
+      }),
+      danger: true,
+      confirmLabel: "삭제",
+    });
+    if (!ok) return;
     const serverId = selected.id;
-    await closeServerWorkspace(serverId);
-    await api.deleteServer(serverId);
-    const list = await reloadServers();
-    setSelectedId(list[0]?.id ?? null);
+    try {
+      await closeServerWorkspace(serverId);
+      await api.deleteServer(serverId);
+      workspaceCreatedAtRef.current.delete(serverId);
+      const list = await reloadServers();
+      setSelectedId(list[0]?.id ?? null);
+    } catch (e) {
+      toast.error(`서버를 삭제하지 못했습니다: ${String(e)}`);
+    }
   };
+
+  const cloneSelectedServer = async () => {
+    if (!selected) return;
+    try {
+      const { server } = await api.upsertServer(
+        cloneServerInput(selected, servers.map((s) => s.name)),
+      );
+      if (selected.logCollectPaths.length > 0) {
+        await api.saveLogCollectPaths(server.id, selected.logCollectPaths);
+      }
+      await reloadServers();
+      setSelectedId(server.id);
+      toast.success(`"${server.name}" 서버를 복제했습니다. 접속 시 암호를 새로 입력하세요.`);
+    } catch (e) {
+      toast.error(`서버를 복제하지 못했습니다: ${String(e)}`);
+    }
+  };
+
+  useGlobalShortcuts(
+    {
+      onNewTerminal: () => addTerminal(),
+      onClosePane: () => {
+        if (activePaneId) closePane(activePaneId);
+      },
+      onSwitchServer: (index) => {
+        const target = filteredServers[index];
+        if (target) openWorkspaceFor(target);
+      },
+      onToggleFiles: toggleFileManager,
+      onToggleLogViewer: () => patchSelected((current) => toggleOverlay(current, "logViewer")),
+      onCloseOverlay: () => patchSelected((current) => ({ ...current, overlay: null })),
+    },
+    { overlayOpen: overlay !== null },
+  );
+
+  const settingsMenuItems: ToolbarMenuItem[] = [
+    { key: "settings", label: "앱 설정", onSelect: () => setShowSettings(true) },
+    { key: "linkedPrograms", label: "연결 프로그램 관리", onSelect: () => setShowLinkedPrograms(true) },
+  ];
 
   const renderServerWorkspace = (server: Server, workspace: ServerWorkspace, visible: boolean) => {
     const visiblePanes = workspace.panes.filter((p) => p.kind !== "files");
+    if (workspace.overlay === "files") filesMountedRef.current.add(server.id);
+    const filesMounted = filesMountedRef.current.has(server.id);
     return (
       <div
         key={server.id}
@@ -574,12 +688,23 @@ function App() {
         aria-hidden={!visible}
       >
         <div
-          className={`workspace${workspace.fileManagerOpen ? " is-obscured" : ""}`}
-          aria-hidden={workspace.fileManagerOpen}
+          className={`workspace${workspace.overlay === "files" ? " is-obscured" : ""}`}
+          aria-hidden={workspace.overlay === "files"}
         >
           {workspace.panes.length === 0 ? (
             <div className="empty-state">
-              <p>패널이 없습니다. 새 터미널을 열어보세요.</p>
+              <div>
+                <p>패널이 없습니다. 새 터미널을 열어보세요.</p>
+                <button
+                  className="btn primary"
+                  type="button"
+                  onClick={() => {
+                    if (visible) addTerminalFor(server.id);
+                  }}
+                >
+                  새 터미널
+                </button>
+              </div>
             </div>
           ) : (
             <Group orientation="horizontal" id={`workspace-h-${server.id}`}>
@@ -602,11 +727,14 @@ function App() {
                       }}
                     >
                       <div className="pane-header">
+                        {pane.kind === "terminal" && pane.sessionId && (
+                          <SessionStatusDot sessionId={pane.sessionId} />
+                        )}
                         <span className="title">{pane.title}</span>
                         <button
                           className="icon-btn"
                           type="button"
-                          title="닫기"
+                          title={withShortcut("닫기", SHORTCUT_LABEL.closePane)}
                           onClick={() => {
                             if (visible) closePane(pane.id);
                           }}
@@ -616,11 +744,11 @@ function App() {
                       </div>
                       {pane.kind === "terminal" && pane.sessionId && (
                         <TerminalPane
-                          serverId={server.id}
+                          server={server}
                           sessionId={pane.sessionId}
                           active={
                             visible &&
-                            !workspace.fileManagerOpen &&
+                            workspace.overlay !== "files" &&
                             workspace.activePaneId === pane.id
                           }
                         />
@@ -640,8 +768,11 @@ function App() {
           )}
         </div>
 
-        {workspace.fileManagerOpen && (
-          <div className="file-manager-layer">
+        {filesMounted && (
+          <div
+            className="file-manager-layer"
+            style={workspace.overlay === "files" ? undefined : { display: "none" }}
+          >
             <div className="file-manager-layer-bar">
               <strong>파일 관리자</strong>
               <span className="muted">터미널 세션은 백그라운드에서 유지됩니다</span>
@@ -652,20 +783,20 @@ function App() {
                   if (!visible) return;
                   patchWorkspace(server.id, (current) => ({
                     ...current,
-                    fileManagerOpen: false,
+                    overlay: closeOverlay(current.overlay, "files"),
                   }));
                 }}
               >
-                숨김 (터미널로)
+                닫기 (터미널로)
               </button>
             </div>
             <div className="file-manager-layer-body">
-              <FilesPane serverId={server.id} />
+              <FilesPane server={server} />
             </div>
           </div>
         )}
 
-        {workspace.logViewerOpen && (
+        {workspace.overlay === "logViewer" && (
           <div className="log-viewer-layer">
             <RemoteLogViewer
               server={server}
@@ -673,7 +804,7 @@ function App() {
                 if (!visible) return;
                 patchWorkspace(server.id, (current) => ({
                   ...current,
-                  logViewerOpen: false,
+                  overlay: closeOverlay(current.overlay, "logViewer"),
                 }));
               }}
               onSendToSqlBind={openSqlBindWithLog}
@@ -681,7 +812,7 @@ function App() {
           </div>
         )}
 
-        {workspace.configOpen && (
+        {workspace.overlay === "config" && (
           <div className="config-layer">
             <ConfigPanel
               server={server}
@@ -689,14 +820,14 @@ function App() {
                 if (!visible) return;
                 patchWorkspace(server.id, (current) => ({
                   ...current,
-                  configOpen: false,
+                  overlay: closeOverlay(current.overlay, "config"),
                 }));
               }}
             />
           </div>
         )}
 
-        {workspace.aiChatOpen && (
+        {workspace.overlay === "ai" && (
           <div className="ai-chat-layer">
             <AiChatPanel
               server={server}
@@ -709,7 +840,7 @@ function App() {
                 if (!visible) return;
                 patchWorkspace(server.id, (current) => ({
                   ...current,
-                  aiChatOpen: false,
+                  overlay: closeOverlay(current.overlay, "ai"),
                 }));
               }}
             />
@@ -723,7 +854,7 @@ function App() {
     <div className="app">
       <aside className="sidebar">
         <div className="sidebar-header">
-          <h1>Workspace</h1>
+          <h1>서버 목록</h1>
           <div className="sidebar-header-actions">
             <button
               className="icon-btn"
@@ -736,15 +867,40 @@ function App() {
             >
               +
             </button>
+            <button
+              className="icon-btn"
+              type="button"
+              title="선택한 서버 복제"
+              disabled={!selected}
+              onClick={() => void cloneSelectedServer()}
+            >
+              ⧉
+            </button>
           </div>
         </div>
+        {servers.length > 0 && (
+          <input
+            className="server-filter"
+            type="search"
+            placeholder="서버 검색"
+            aria-label="서버 검색"
+            value={serverFilter}
+            onChange={(e) => setServerFilter(e.target.value)}
+            style={{ margin: "0 8px 8px", width: "calc(100% - 16px)" }}
+          />
+        )}
         <div className="server-list">
           {servers.length === 0 && (
             <div className="empty-state" style={{ height: "auto", paddingTop: 32 }}>
               <p>등록된 서버가 없습니다.</p>
             </div>
           )}
-          {servers.map((server) => (
+          {servers.length > 0 && filteredServers.length === 0 && (
+            <div className="empty-state" style={{ height: "auto", paddingTop: 32 }}>
+              <p>일치하는 서버가 없습니다.</p>
+            </div>
+          )}
+          {filteredServers.map((server) => (
             <button
               key={server.id}
               type="button"
@@ -756,6 +912,7 @@ function App() {
                 openEditServer(server);
               }}
             >
+              <StatusDot status={serverStatus(server.id)} />
               <span className="name">{server.name}</span>
               <span className="meta">
                 {server.username}@{server.host}:{server.port}
@@ -765,51 +922,14 @@ function App() {
         </div>
         {!selected && (
           <div className="sidebar-footer">
-            <div className="toolbar-menu sidebar-settings-menu">
-              <button
-                className={`btn${settingsMenuOpen ? " primary" : ""}`}
-                type="button"
-                aria-expanded={settingsMenuOpen}
-                aria-haspopup="menu"
-                onClick={() => setSettingsMenuOpen((open) => !open)}
-              >
-                설정 ▾
-              </button>
-              {settingsMenuOpen && (
-                <>
-                  <button
-                    type="button"
-                    className="toolbar-menu-backdrop"
-                    aria-label="메뉴 닫기"
-                    onClick={() => setSettingsMenuOpen(false)}
-                  />
-                  <div className="toolbar-menu-dropdown" role="menu">
-                    <button
-                      type="button"
-                      className="toolbar-menu-item"
-                      role="menuitem"
-                      onClick={() => {
-                        setSettingsMenuOpen(false);
-                        setShowSettings(true);
-                      }}
-                    >
-                      앱 설정
-                    </button>
-                    <button
-                      type="button"
-                      className="toolbar-menu-item"
-                      role="menuitem"
-                      onClick={() => {
-                        setSettingsMenuOpen(false);
-                        setShowLinkedPrograms(true);
-                      }}
-                    >
-                      연결 프로그램 관리
-                    </button>
-                  </div>
-                </>
-              )}
-            </div>
+            <ToolbarMenu
+              wrapperClassName="toolbar-menu sidebar-settings-menu"
+              label="설정 ▾"
+              buttonClassName={`btn${settingsMenuOpen ? " primary" : ""}`}
+              open={settingsMenuOpen}
+              onOpenChange={setSettingsMenuOpen}
+              items={settingsMenuItems}
+            />
           </div>
         )}
       </aside>
@@ -837,245 +957,108 @@ function App() {
                   {selected.username}@{selected.host}:{selected.port}
                 </span>
               </h2>
-              <button className="btn" type="button" onClick={addTerminal}>
+              <button
+                className="btn"
+                type="button"
+                title={withShortcut("새 터미널", SHORTCUT_LABEL.newTerminal)}
+                onClick={addTerminal}
+              >
                 새 터미널
               </button>
-              <div className="toolbar-menu">
-                <button
-                  className={`btn${fileManagerOpen || showApprovalTool || showApprovalIniDocs || showSqlBind || toolMenuOpen ? " primary" : ""}`}
-                  type="button"
-                  aria-expanded={toolMenuOpen}
-                  aria-haspopup="menu"
-                  onClick={() => {
-                    setToolMenuOpen((open) => !open);
-                    setSettingsMenuOpen(false);
-                  }}
-                >
-                  Tool ▾
-                </button>
-                {toolMenuOpen && (
-                  <>
-                    <button
-                      type="button"
-                      className="toolbar-menu-backdrop"
-                      aria-label="메뉴 닫기"
-                      onClick={() => setToolMenuOpen(false)}
-                    />
-                    <div className="toolbar-menu-dropdown" role="menu">
-                      <button
-                        type="button"
-                        className="toolbar-menu-item"
-                        role="menuitem"
-                        onClick={() => {
-                          setToolMenuOpen(false);
-                          void openLocalExplorer();
-                        }}
-                      >
-                        로컬 탐색기
-                      </button>
-                      <button
-                        type="button"
-                        className="toolbar-menu-item"
-                        role="menuitem"
-                        onClick={() => {
-                          setToolMenuOpen(false);
-                          toggleFileManager();
-                        }}
-                      >
-                        {fileManagerOpen ? "파일 관리자 숨김" : "파일 관리자"}
-                      </button>
-                      <button
-                        type="button"
-                        className="toolbar-menu-item"
-                        role="menuitem"
-                        onClick={() => {
-                          setToolMenuOpen(false);
-                          setSqlBindInitialLog(null);
-                          setShowSqlBind(true);
-                        }}
-                      >
-                        SQL Bind
-                      </button>
-                      <button
-                        type="button"
-                        className="toolbar-menu-item"
-                        role="menuitem"
-                        onClick={() => {
-                          setToolMenuOpen(false);
-                          setShowApprovalTool(true);
-                        }}
-                      >
-                        결재Tool
-                      </button>
-                      <button
-                        type="button"
-                        className="toolbar-menu-item"
-                        role="menuitem"
-                        onClick={() => {
-                          setToolMenuOpen(false);
-                          setShowApprovalIniDocs(true);
-                        }}
-                      >
-                        결재INI설명
-                      </button>
-                    </div>
-                  </>
-                )}
-              </div>
+              <ToolbarMenu
+                label="Tool ▾"
+                buttonClassName={`btn${fileManagerOpen || showApprovalTool || showApprovalIniDocs || showSqlBind || toolMenuOpen ? " primary" : ""}`}
+                open={toolMenuOpen}
+                onOpenChange={(open) => {
+                  setToolMenuOpen(open);
+                  if (open) setSettingsMenuOpen(false);
+                }}
+                items={[
+                  { key: "localExplorer", label: "로컬 탐색기", onSelect: () => void openLocalExplorer() },
+                  {
+                    key: "files",
+                    label: fileManagerOpen ? "파일 관리자 닫기" : "파일 관리자",
+                    title: withShortcut("파일 관리자", SHORTCUT_LABEL.files),
+                    onSelect: toggleFileManager,
+                  },
+                  {
+                    key: "sqlBind",
+                    label: "SQL Bind",
+                    onSelect: () => {
+                      setSqlBindInitialLog(null);
+                      setShowSqlBind(true);
+                    },
+                  },
+                  { key: "approvalTool", label: "결재Tool", onSelect: () => setShowApprovalTool(true) },
+                  { key: "approvalIni", label: "결재INI설명", onSelect: () => setShowApprovalIniDocs(true) },
+                ]}
+              />
               <button
                 className={`btn${configOpen ? " primary" : ""}`}
                 type="button"
                 onClick={() =>
-                  patchSelected((current) => ({
-                    ...current,
-                    configOpen: !current.configOpen,
-                    fileManagerOpen: false,
-                    aiChatOpen: false,
-                    logViewerOpen: false,
-                    logCollectOpen: false,
-                  }))
+                  patchSelected((current) => toggleOverlay(current, "config"))
                 }
               >
-                {configOpen ? "Config 숨김" : "Config"}
+                {configOpen ? "Config 닫기" : "Config"}
               </button>
               <button
                 className={`btn${aiChatOpen ? " primary" : ""}`}
                 type="button"
                 onClick={() =>
-                  patchSelected((current) => ({
-                    ...current,
-                    aiChatOpen: !current.aiChatOpen,
-                    fileManagerOpen: false,
-                    configOpen: false,
-                    logViewerOpen: false,
-                    logCollectOpen: false,
-                  }))
+                  patchSelected((current) => toggleOverlay(current, "ai"))
                 }
               >
-                {aiChatOpen ? "AI 숨김" : "AI"}
+                {aiChatOpen ? "AI 닫기" : "AI"}
               </button>
-              <div className="toolbar-menu toolbar-log-menu">
-                <button
-                  className={`btn${logCollectOpen || logCollecting || logViewerOpen || logMenuOpen ? " primary" : ""}`}
-                  type="button"
-                  aria-expanded={logMenuOpen}
-                  aria-haspopup="menu"
-                  onClick={() => {
-                    const next = !logMenuOpen;
-                    setLogMenuOpen(next);
-                    setSettingsMenuOpen(false);
-                    if (next) {
-                      patchSelected((current) => ({
-                        ...current,
-                        configOpen: false,
-                        aiChatOpen: false,
-                      }));
-                    }
-                  }}
-                >
-                  로그{logCollecting ? " ●" : ""} ▾
-                </button>
-                {logMenuOpen && (
-                  <>
-                    <button
-                      type="button"
-                      className="toolbar-menu-backdrop"
-                      aria-label="메뉴 닫기"
-                      onClick={() => setLogMenuOpen(false)}
-                    />
-                    <div className="toolbar-menu-dropdown" role="menu">
-                      <button
-                        type="button"
-                        className="toolbar-menu-item"
-                        role="menuitem"
-                        onClick={() => {
-                          setLogMenuOpen(false);
-                          patchSelected((current) => ({
-                            ...current,
-                            logCollectOpen: true,
-                            configOpen: false,
-                            aiChatOpen: false,
-                            logViewerOpen: false,
-                          }));
-                        }}
-                      >
-                        로그수집{logCollecting ? " ●" : ""}
-                      </button>
-                      <button
-                        type="button"
-                        className="toolbar-menu-item"
-                        role="menuitem"
-                        onClick={() => {
-                          setLogMenuOpen(false);
-                          patchSelected((current) => ({
-                            ...current,
-                            logViewerOpen: !current.logViewerOpen,
-                            fileManagerOpen: false,
-                            configOpen: false,
-                            aiChatOpen: false,
-                            logCollectOpen: false,
-                          }));
-                        }}
-                      >
-                        {logViewerOpen ? "로그 뷰어 숨김" : "로그 뷰어"}
-                      </button>
-                    </div>
-                  </>
-                )}
-              </div>
-              <div className="toolbar-menu">
-                <button
-                  className={`btn${settingsMenuOpen || showSettings || showLinkedPrograms ? " primary" : ""}`}
-                  type="button"
-                  aria-expanded={settingsMenuOpen}
-                  aria-haspopup="menu"
-                  onClick={() => {
-                    setSettingsMenuOpen((open) => !open);
+              <ToolbarMenu
+                wrapperClassName="toolbar-menu toolbar-log-menu"
+                label={`로그${logCollecting ? " ●" : ""} ▾`}
+                buttonClassName={`btn${logCollectOpen || logCollecting || logViewerOpen || logMenuOpen ? " primary" : ""}`}
+                open={logMenuOpen}
+                onOpenChange={(open) => {
+                  setLogMenuOpen(open);
+                  if (open) setSettingsMenuOpen(false);
+                }}
+                items={[
+                  {
+                    key: "logCollect",
+                    label: `로그수집${logCollecting ? " ●" : ""}`,
+                    onSelect: () => patchSelected((current) => openOverlay(current, "logCollect")),
+                  },
+                  {
+                    key: "logViewer",
+                    label: logViewerOpen ? "로그 뷰어 닫기" : "로그 뷰어",
+                    title: withShortcut("로그 뷰어", SHORTCUT_LABEL.logViewer),
+                    onSelect: () => patchSelected((current) => toggleOverlay(current, "logViewer")),
+                  },
+                ]}
+              />
+              <ToolbarMenu
+                label="설정 ▾"
+                buttonClassName={`btn${settingsMenuOpen || showSettings || showLinkedPrograms ? " primary" : ""}`}
+                open={settingsMenuOpen}
+                onOpenChange={(open) => {
+                  setSettingsMenuOpen(open);
+                  if (open) {
                     setToolMenuOpen(false);
                     setLogMenuOpen(false);
-                  }}
-                >
-                  설정 ▾
-                </button>
-                {settingsMenuOpen && (
-                  <>
-                    <button
-                      type="button"
-                      className="toolbar-menu-backdrop"
-                      aria-label="메뉴 닫기"
-                      onClick={() => setSettingsMenuOpen(false)}
-                    />
-                    <div className="toolbar-menu-dropdown" role="menu">
-                      <button
-                        type="button"
-                        className="toolbar-menu-item"
-                        role="menuitem"
-                        onClick={() => {
-                          setSettingsMenuOpen(false);
-                          setShowSettings(true);
-                        }}
-                      >
-                        앱 설정
-                      </button>
-                      <button
-                        type="button"
-                        className="toolbar-menu-item"
-                        role="menuitem"
-                        onClick={() => {
-                          setSettingsMenuOpen(false);
-                          setShowLinkedPrograms(true);
-                        }}
-                      >
-                        연결 프로그램 관리
-                      </button>
-                    </div>
-                  </>
-                )}
-              </div>
+                  }
+                }}
+                items={settingsMenuItems}
+              />
               <button className="btn" type="button" onClick={addFavoritesPane}>
                 즐겨찾기
               </button>
-              <button className="btn danger" type="button" onClick={() => void deleteSelectedServer()}>
+              <button className="btn" type="button" onClick={() => openEditServer(selected)}>
+                서버 편집
+              </button>
+              <button
+                className="btn danger"
+                type="button"
+                style={{ marginLeft: "auto" }}
+                onClick={() => void deleteSelectedServer()}
+              >
                 서버 삭제
               </button>
             </div>
@@ -1130,9 +1113,13 @@ function App() {
         <ApprovalIniDocsPanel onClose={() => setShowApprovalIniDocs(false)} />
       )}
 
+      <ToastHost />
+      <ConfirmDialog />
+
       {secretPrompt && (
         <SecretPromptModal
           label={secretPrompt.label}
+          authType={secretPrompt.authType}
           canSave
           onSubmit={(value, remember) => {
             secretPrompt.resolve({ value, remember });
@@ -1169,7 +1156,7 @@ function App() {
           status={logCollectStatus}
           error={logCollectError}
           onClose={() =>
-            patchSelected((current) => ({ ...current, logCollectOpen: false }))
+            patchSelected((current) => ({ ...current, overlay: closeOverlay(current.overlay, "logCollect") }))
           }
           onSavePaths={saveLogPaths}
           onStart={startLogCollect}

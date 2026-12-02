@@ -1,5 +1,6 @@
 mod ai;
 mod credential_vault;
+mod fs_plan;
 mod local_fs;
 mod models;
 mod sftp;
@@ -13,7 +14,7 @@ use tauri::{AppHandle, Manager, State};
 use uuid::Uuid;
 
 use models::{
-    AuthType, Favorite, FavoriteType, LinkedProgram, RemoteFileEntry,
+    AiProvider, AuthType, Favorite, FavoriteType, LinkedProgram, RemoteFileEntry,
     RemoteTextContent, Server,
 };
 use sftp::SftpManager;
@@ -32,8 +33,10 @@ struct AppState {
     session_secrets: Mutex<HashMap<String, String>>,
     /// AES-encrypted credential vault on disk (DPAPI-protected key).
     vault: Mutex<CredentialVault>,
-    /// AI API key kept only in RAM for this app process.
-    ai_api_key: Mutex<Option<String>>,
+    /// AI API keys per provider id, kept only in RAM for this app process.
+    ai_api_keys: Mutex<HashMap<String, String>>,
+    /// Cancel flags for running AI chat requests, keyed by request id.
+    ai_cancels: sftp::CancelRegistry,
 }
 
 fn err_string(e: impl std::fmt::Display) -> String {
@@ -229,7 +232,9 @@ fn delete_favorite(state: State<'_, AppState>, id: String) -> Result<(), String>
 struct AppSettingsView {
     default_env_dir: String,
     resolved_default_env_dir: String,
+    /// Base URL of the active AI provider.
     ai_base_url: String,
+    /// Model of the active AI provider.
     ai_model: String,
 }
 
@@ -255,8 +260,6 @@ fn get_infisical_config(state: State<'_, AppState>) -> Result<AppSettingsView, S
 #[serde(rename_all = "camelCase")]
 struct SaveAppSettingsInput {
     default_env_dir: String,
-    ai_base_url: String,
-    ai_model: String,
 }
 
 #[tauri::command]
@@ -268,10 +271,70 @@ fn save_app_settings(
     store
         .set_default_env_dir(input.default_env_dir)
         .map_err(err_string)?;
-    store
-        .set_ai_settings(input.ai_base_url, input.ai_model)
-        .map_err(err_string)?;
     Ok(())
+}
+
+#[tauri::command]
+fn list_ai_providers(state: State<'_, AppState>) -> Result<Vec<AiProvider>, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    Ok(store.list_ai_providers())
+}
+
+#[tauri::command]
+fn get_active_ai_provider_id(state: State<'_, AppState>) -> Result<String, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    Ok(store.active_ai_provider_id())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpsertAiProviderInput {
+    id: Option<String>,
+    name: String,
+    base_url: String,
+    model: String,
+}
+
+#[tauri::command]
+fn upsert_ai_provider(
+    state: State<'_, AppState>,
+    input: UpsertAiProviderInput,
+) -> Result<AiProvider, String> {
+    let provider = AiProvider {
+        id: input
+            .id
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| Uuid::new_v4().to_string()),
+        name: input.name.trim().to_string(),
+        base_url: input.base_url.trim().to_string(),
+        model: input.model.trim().to_string(),
+    };
+    let mut store = state.store.lock().map_err(|e| e.to_string())?;
+    store.upsert_ai_provider(provider).map_err(err_string)
+}
+
+#[tauri::command]
+fn delete_ai_provider(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    {
+        let mut store = state.store.lock().map_err(|e| e.to_string())?;
+        store.delete_ai_provider(&id).map_err(err_string)?;
+    }
+    if let Ok(mut keys) = state.ai_api_keys.lock() {
+        keys.remove(&id);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn set_active_ai_provider(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let mut store = state.store.lock().map_err(|e| e.to_string())?;
+    store.set_active_ai_provider(&id).map_err(err_string)
+}
+
+/// Id of the provider the session API key belongs to (the active provider).
+fn active_provider_key_id(state: &AppState) -> Result<String, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    Ok(store.resolve_active_provider().id)
 }
 
 #[tauri::command]
@@ -280,23 +343,34 @@ fn set_ai_api_key(state: State<'_, AppState>, key: String) -> Result<(), String>
     if trimmed.is_empty() {
         return Err("API 키가 비어 있습니다".to_string());
     }
-    *state.ai_api_key.lock().map_err(|e| e.to_string())? = Some(trimmed.to_string());
+    let provider_id = active_provider_key_id(&state)?;
+    state
+        .ai_api_keys
+        .lock()
+        .map_err(|e| e.to_string())?
+        .insert(provider_id, trimmed.to_string());
     Ok(())
 }
 
 #[tauri::command]
 fn clear_ai_api_key(state: State<'_, AppState>) -> Result<(), String> {
-    *state.ai_api_key.lock().map_err(|e| e.to_string())? = None;
+    let provider_id = active_provider_key_id(&state)?;
+    state
+        .ai_api_keys
+        .lock()
+        .map_err(|e| e.to_string())?
+        .remove(&provider_id);
     Ok(())
 }
 
 #[tauri::command]
 fn has_ai_api_key(state: State<'_, AppState>) -> Result<bool, String> {
+    let provider_id = active_provider_key_id(&state)?;
     Ok(state
-        .ai_api_key
+        .ai_api_keys
         .lock()
         .map_err(|e| e.to_string())?
-        .is_some())
+        .contains_key(&provider_id))
 }
 
 #[tauri::command]
@@ -306,27 +380,36 @@ async fn ai_chat_stream(
     request_id: String,
     messages: Vec<ai::ChatMessage>,
 ) -> Result<(), String> {
+    let provider = {
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        store.resolve_active_provider()
+    };
     let api_key = state
-        .ai_api_key
+        .ai_api_keys
         .lock()
         .map_err(|e| e.to_string())?
-        .clone()
+        .get(&provider.id)
+        .cloned()
         .ok_or_else(|| ai::AI_KEY_REQUIRED.to_string())?;
 
-    let (base_url, model) = {
-        let store = state.store.lock().map_err(|e| e.to_string())?;
-        (store.get_ai_base_url(), store.get_ai_model())
-    };
-
-    ai::chat_stream(
+    let cancel = state.ai_cancels.register(&request_id);
+    let result = ai::chat_stream(
         app,
         &api_key,
-        &base_url,
-        &model,
+        &provider.base_url,
+        &provider.model,
         &request_id,
         messages,
+        cancel,
     )
-    .await
+    .await;
+    state.ai_cancels.finish(&request_id);
+    result
+}
+
+#[tauri::command]
+fn ai_cancel(state: State<'_, AppState>, request_id: String) -> bool {
+    state.ai_cancels.cancel(&request_id)
 }
 
 #[tauri::command]
@@ -395,6 +478,34 @@ async fn ssh_open(
         .open_session(app, session_id, server, secret, cols.max(20), rows.max(5))
         .await
         .map_err(err_string)
+}
+
+#[tauri::command]
+async fn ssh_exec_stream(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    server_id: String,
+    stream_id: String,
+    command: String,
+) -> Result<(), String> {
+    let server = {
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        store
+            .get_server(&server_id)
+            .ok_or_else(|| "서버를 찾을 수 없습니다".to_string())?
+    };
+    let secret = fetch_server_secret(&state, &server).await?;
+    state
+        .ssh
+        .exec_stream(app, stream_id, server, secret, command)
+        .await
+        .map_err(err_string)
+}
+
+#[tauri::command]
+async fn ssh_exec_stop(state: State<'_, AppState>, stream_id: String) -> Result<(), String> {
+    state.ssh.exec_stop(&stream_id).await;
+    Ok(())
 }
 
 #[tauri::command]
@@ -488,6 +599,28 @@ async fn sftp_read_text(
     })
 }
 
+/// Last `max_bytes` of a remote file; `truncated` is true when the start was skipped.
+#[tauri::command]
+async fn sftp_read_tail(
+    state: State<'_, AppState>,
+    server_id: String,
+    path: String,
+    max_bytes: u64,
+) -> Result<RemoteTextContent, String> {
+    let max_bytes = max_bytes.clamp(1, SFTP_TEXT_MAX_BYTES);
+    let (content, size, truncated) = state
+        .sftp
+        .read_tail(&server_id, &path, max_bytes)
+        .await
+        .map_err(err_string)?;
+    Ok(RemoteTextContent {
+        path,
+        content,
+        size,
+        truncated,
+    })
+}
+
 #[tauri::command]
 async fn sftp_write_text(
     state: State<'_, AppState>,
@@ -515,8 +648,8 @@ async fn sftp_download(
     server_id: String,
     remote_path: String,
     local_path: String,
+    transfer_id: String,
 ) -> Result<(), String> {
-    let transfer_id = Uuid::new_v4().to_string();
     state
         .sftp
         .download(app, &server_id, &remote_path, &local_path, &transfer_id)
@@ -531,13 +664,50 @@ async fn sftp_upload(
     server_id: String,
     local_path: String,
     remote_path: String,
+    transfer_id: String,
 ) -> Result<(), String> {
-    let transfer_id = Uuid::new_v4().to_string();
     state
         .sftp
         .upload(app, &server_id, &local_path, &remote_path, &transfer_id)
         .await
         .map_err(err_string)
+}
+
+#[tauri::command]
+async fn sftp_upload_dir(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    server_id: String,
+    local_path: String,
+    remote_path: String,
+    transfer_id: String,
+) -> Result<(), String> {
+    state
+        .sftp
+        .upload_dir(app, &server_id, &local_path, &remote_path, &transfer_id)
+        .await
+        .map_err(err_string)
+}
+
+#[tauri::command]
+async fn sftp_download_dir(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    server_id: String,
+    remote_path: String,
+    local_path: String,
+    transfer_id: String,
+) -> Result<(), String> {
+    state
+        .sftp
+        .download_dir(app, &server_id, &remote_path, &local_path, &transfer_id)
+        .await
+        .map_err(err_string)
+}
+
+#[tauri::command]
+fn sftp_cancel_transfer(state: State<'_, AppState>, transfer_id: String) -> bool {
+    state.sftp.cancel_transfer(&transfer_id)
 }
 
 #[tauri::command]
@@ -555,6 +725,67 @@ fn local_home() -> Result<String, String> {
 #[tauri::command]
 fn local_mkdir(path: String) -> Result<(), String> {
     local_fs::ensure_dir(std::path::Path::new(&path)).map_err(err_string)
+}
+
+#[tauri::command]
+fn local_rename(from: String, to: String) -> Result<(), String> {
+    local_fs::rename(std::path::Path::new(&from), std::path::Path::new(&to)).map_err(err_string)
+}
+
+#[tauri::command]
+fn local_remove(path: String, recursive: bool) -> Result<(), String> {
+    local_fs::remove(std::path::Path::new(&path), recursive).map_err(err_string)
+}
+
+#[tauri::command]
+fn local_count(path: String) -> Result<u64, String> {
+    local_fs::count(std::path::Path::new(&path)).map_err(err_string)
+}
+
+#[tauri::command]
+async fn sftp_mkdir(
+    state: State<'_, AppState>,
+    server_id: String,
+    path: String,
+) -> Result<(), String> {
+    state.sftp.mkdir(&server_id, &path).await.map_err(err_string)
+}
+
+#[tauri::command]
+async fn sftp_rename(
+    state: State<'_, AppState>,
+    server_id: String,
+    from: String,
+    to: String,
+) -> Result<(), String> {
+    state
+        .sftp
+        .rename(&server_id, &from, &to)
+        .await
+        .map_err(err_string)
+}
+
+#[tauri::command]
+async fn sftp_remove(
+    state: State<'_, AppState>,
+    server_id: String,
+    path: String,
+    recursive: bool,
+) -> Result<(), String> {
+    state
+        .sftp
+        .remove(&server_id, &path, recursive)
+        .await
+        .map_err(err_string)
+}
+
+#[tauri::command]
+async fn sftp_count(
+    state: State<'_, AppState>,
+    server_id: String,
+    path: String,
+) -> Result<u64, String> {
+    state.sftp.count(&server_id, &path).await.map_err(err_string)
 }
 
 #[tauri::command]
@@ -658,7 +889,8 @@ mod tests {
             sftp: SftpManager::new(),
             session_secrets: Mutex::new(HashMap::new()),
             vault: Mutex::new(CredentialVault::load(dir).expect("vault")),
-            ai_api_key: Mutex::new(None),
+            ai_api_keys: Mutex::new(HashMap::new()),
+            ai_cancels: sftp::CancelRegistry::default(),
         }
     }
 
@@ -701,7 +933,8 @@ pub fn run() {
                     .unwrap_or_else(|| PathBuf::from("."))
                     .join("servermanager")
             });
-            let store = Store::load(dir.clone()).map_err(|e| e.to_string())?;
+            let mut store = Store::load(dir.clone()).map_err(|e| e.to_string())?;
+            store.migrate_ai_providers().map_err(|e| e.to_string())?;
             let vault = CredentialVault::load(dir).map_err(|e| e.to_string())?;
             app.manage(AppState {
                 store: Mutex::new(store),
@@ -709,7 +942,8 @@ pub fn run() {
                 sftp: SftpManager::new(),
                 session_secrets: Mutex::new(HashMap::new()),
                 vault: Mutex::new(vault),
-                ai_api_key: Mutex::new(None),
+                ai_api_keys: Mutex::new(HashMap::new()),
+                ai_cancels: sftp::CancelRegistry::default(),
             });
             Ok(())
         })
@@ -727,27 +961,46 @@ pub fn run() {
             get_app_settings,
             get_infisical_config,
             save_app_settings,
+            list_ai_providers,
+            get_active_ai_provider_id,
+            upsert_ai_provider,
+            delete_ai_provider,
+            set_active_ai_provider,
             set_ai_api_key,
             clear_ai_api_key,
             has_ai_api_key,
             ai_chat_stream,
+            ai_cancel,
             suggest_env_path,
             test_env_file,
             ssh_open,
             ssh_write,
             ssh_resize,
             ssh_close,
+            ssh_exec_stream,
+            ssh_exec_stop,
             sftp_open,
             sftp_close,
             sftp_home,
             sftp_list,
             sftp_read_text,
+            sftp_read_tail,
             sftp_write_text,
             sftp_download,
             sftp_upload,
+            sftp_upload_dir,
+            sftp_download_dir,
+        sftp_cancel_transfer,
             parent_remote_path,
             local_home,
             local_mkdir,
+        local_rename,
+        local_remove,
+        local_count,
+        sftp_mkdir,
+        sftp_rename,
+        sftp_remove,
+        sftp_count,
             local_write_text,
             local_drives,
             local_list,

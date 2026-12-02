@@ -34,6 +34,14 @@ export interface AppSettingsView {
   aiModel: string;
 }
 
+/** A registered OpenAI-compatible API endpoint. API keys are never stored here. */
+export interface AiProvider {
+  id: string;
+  name: string;
+  baseUrl: string;
+  model: string;
+}
+
 export type LinkedProgramPreset = "cursor" | "vscode" | "editplus" | "dbeaver";
 
 export interface LinkedProgram {
@@ -78,6 +86,7 @@ export interface RemoteFileEntry {
   path: string;
   isDir: boolean;
   size: number;
+  modified?: number | null;
 }
 
 export type PaneKind = "terminal" | "files" | "favorites";
@@ -96,6 +105,17 @@ export interface SshOutputEvent {
 
 export interface SshClosedEvent {
   sessionId: string;
+  reason: string;
+}
+
+export interface LogStreamOutputEvent {
+  streamId: string;
+  data: string;
+}
+
+export interface LogStreamClosedEvent {
+  streamId: string;
+  /** `closed`, `stopped`, or `exit <code>` */
   reason: string;
 }
 

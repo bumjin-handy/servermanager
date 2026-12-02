@@ -3,28 +3,43 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { api, runWithSessionSecret } from "../api";
-import type { SshClosedEvent, SshOutputEvent } from "../types";
+import { sessionRegistry } from "../lib/sessionRegistry";
+import {
+  classifyTerminalKey,
+  clampFontSize,
+  loadFontSize,
+  saveFontSize,
+} from "../lib/terminalKeys";
+import { toast } from "../lib/toast";
+import type { Server, SshClosedEvent, SshOutputEvent } from "../types";
 
 interface Props {
-  serverId: string;
+  server: Server;
   sessionId: string;
   active: boolean;
   onStatus?: (status: "connecting" | "ready" | "closed" | "error", detail?: string) => void;
 }
 
-export function TerminalPane({ serverId, sessionId, active, onStatus }: Props) {
+export function TerminalPane({ server, sessionId, active, onStatus }: Props) {
+  const serverId = server.id;
+  const serverRef = useRef(server);
+  serverRef.current = server;
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const [banner, setBanner] = useState<string | null>("연결 중…");
   const [error, setError] = useState(false);
+  const [disconnected, setDisconnected] = useState(false);
+  const [inputBlocked, setInputBlocked] = useState(false);
+  const disconnectedRef = useRef(false);
+  const startRef = useRef<(() => Promise<void>) | null>(null);
 
   useEffect(() => {
     if (!hostRef.current) return;
 
     const term = new Terminal({
       cursorBlink: true,
-      fontSize: 13,
+      fontSize: loadFontSize(),
       fontFamily: 'ui-monospace, "Cascadia Mono", Consolas, monospace',
       theme: {
         background: "#0d1117",
@@ -41,32 +56,81 @@ export function TerminalPane({ serverId, sessionId, active, onStatus }: Props) {
     termRef.current = term;
     fitRef.current = fit;
 
+    const setDown = (down: boolean) => {
+      disconnectedRef.current = down;
+      setDisconnected(down);
+      if (!down) setInputBlocked(false);
+    };
+
+    const applyFontSize = (size: number) => {
+      const next = clampFontSize(size);
+      if (next === term.options.fontSize) return;
+      term.options.fontSize = next;
+      saveFontSize(next);
+      fit.fit();
+      void api.sshResize(sessionId, term.cols, term.rows).catch(() => undefined);
+    };
+
+    term.attachCustomKeyEventHandler((e) => {
+      const action = classifyTerminalKey(e);
+      if (action === "pass") return true;
+      if (action === "app") return false;
+      e.preventDefault();
+      if (action === "copy") {
+        const sel = term.getSelection();
+        if (sel) void navigator.clipboard.writeText(sel).catch(() => undefined);
+      } else if (action === "paste") {
+        void navigator.clipboard
+          .readText()
+          .then((text) => {
+            if (text) term.paste(text);
+          })
+          .catch(() => toast.error("클립보드를 읽을 수 없습니다"));
+      } else if (action === "zoom-in") {
+        applyFontSize((term.options.fontSize ?? 13) + 1);
+      } else {
+        applyFontSize((term.options.fontSize ?? 13) - 1);
+      }
+      return false;
+    });
+
     let unlistenOutput: UnlistenFn | undefined;
     let unlistenClosed: UnlistenFn | undefined;
     let disposed = false;
 
     const start = async () => {
+      sessionRegistry.report(sessionId, "connecting");
       onStatus?.("connecting");
       setBanner("연결 중…");
       setError(false);
+      setDown(false);
       try {
         const cols = term.cols;
         const rows = term.rows;
-        await runWithSessionSecret(serverId, () => api.sshOpen(serverId, sessionId, cols, rows));
+        await runWithSessionSecret(serverRef.current, () => api.sshOpen(serverId, sessionId, cols, rows));
         if (disposed) return;
         setBanner(null);
+        sessionRegistry.report(sessionId, "ready");
         onStatus?.("ready");
         term.focus();
       } catch (e) {
         if (disposed) return;
         const msg = String(e);
+        sessionRegistry.report(sessionId, "error", msg);
         setBanner(msg);
         setError(true);
+        setDown(true);
         onStatus?.("error", msg);
       }
     };
 
+    startRef.current = start;
+
     const onData = term.onData((data) => {
+      if (disconnectedRef.current) {
+        setInputBlocked(true);
+        return;
+      }
       void api.sshWrite(sessionId, data).catch(() => undefined);
     });
 
@@ -79,6 +143,8 @@ export function TerminalPane({ serverId, sessionId, active, onStatus }: Props) {
         if (event.payload.sessionId !== sessionId) return;
         setBanner(`연결 종료: ${event.payload.reason}`);
         setError(event.payload.reason !== "closed");
+        setDown(true);
+        sessionRegistry.report(sessionId, "closed", event.payload.reason);
         onStatus?.("closed", event.payload.reason);
       });
       await start();
@@ -92,6 +158,7 @@ export function TerminalPane({ serverId, sessionId, active, onStatus }: Props) {
 
     return () => {
       disposed = true;
+      sessionRegistry.forget(sessionId);
       onData.dispose();
       ro.disconnect();
       void unlistenOutput?.();
@@ -100,6 +167,7 @@ export function TerminalPane({ serverId, sessionId, active, onStatus }: Props) {
       term.dispose();
       termRef.current = null;
       fitRef.current = null;
+      startRef.current = null;
     };
   }, [serverId, sessionId, onStatus]);
 
@@ -114,7 +182,25 @@ export function TerminalPane({ serverId, sessionId, active, onStatus }: Props) {
     <div className="pane-body">
       <div className="terminal-host" ref={hostRef} />
       {banner && (
-        <div className={`status-banner${error ? " error" : ""}`}>{banner}</div>
+        <div className={`status-banner${error ? " error" : ""}${disconnected ? " interactive" : ""}`}>
+          <div className="status-banner-content">
+            <span>{banner}</span>
+            {disconnected && inputBlocked && (
+              <span className="muted">연결이 끊어져 입력할 수 없습니다. 재연결하세요.</span>
+            )}
+            {disconnected && (
+              <button
+                className="btn primary"
+                type="button"
+                onClick={() => {
+                  void startRef.current?.();
+                }}
+              >
+                재연결
+              </button>
+            )}
+          </div>
+        </div>
       )}
     </div>
   );

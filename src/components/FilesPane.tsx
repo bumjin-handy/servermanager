@@ -1,26 +1,70 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { v4 as uuid } from "uuid";
+import type { Server } from "../types";
 import { Group, Panel, Separator } from "react-resizable-panels";
 import { api, runWithSessionSecret } from "../api";
 import { SiteExplorer } from "./SiteExplorer";
+import { OverwriteModal } from "./OverwriteModal";
+import { TransferPanel } from "./TransferPanel";
 import type { FileEntry } from "./fileManagerShared";
-import { fileNameFromPath, joinLocal, joinRemote } from "./fileManagerShared";
+import { isWindowsOs, joinLocal, joinRemote } from "./fileManagerShared";
+import { toast } from "../lib/toast";
+import {
+  cancelItem,
+  createItem,
+  decideConflict,
+  failItem,
+  finishItem,
+  hasName,
+  isTerminal,
+  nextPolicy,
+  startItem,
+  updateProgress,
+  type ConflictAnswer,
+  type ConflictPolicy,
+  type TransferDirection,
+  type TransferItem,
+} from "../lib/transferQueue";
 
-interface Props {
-  serverId: string;
+interface TransferProgressEvent {
+  transferId: string;
+  bytes: number;
+  total: number;
 }
 
-export function FilesPane({ serverId }: Props) {
+interface TransferFile {
+  path: string;
+  name: string;
+  isDir?: boolean;
+}
+
+interface Props {
+  server: Server;
+}
+
+export function FilesPane({ server }: Props) {
+  const serverId = server.id;
+  const serverRef = useRef(server);
+  serverRef.current = server;
   const [localHome, setLocalHome] = useState<string | null>(null);
   const [remoteHome, setRemoteHome] = useState<string | null>(null);
   const [localPath, setLocalPath] = useState("");
   const [remotePath, setRemotePath] = useState("");
-  const [localSelected, setLocalSelected] = useState<FileEntry | null>(null);
-  const [remoteSelected, setRemoteSelected] = useState<FileEntry | null>(null);
+  const [localSelected, setLocalSelected] = useState<FileEntry[]>([]);
+  const [remoteSelected, setRemoteSelected] = useState<FileEntry[]>([]);
   const [localNonce, setLocalNonce] = useState(0);
   const [remoteNonce, setRemoteNonce] = useState(0);
   const [status, setStatus] = useState<string | null>("연결 중…");
   const [error, setError] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [items, setItems] = useState<TransferItem[]>([]);
+  const itemsRef = useRef<TransferItem[]>([]);
+  const [conflict, setConflict] = useState<{
+    name: string;
+    destination: string;
+    resolve: (answer: ConflictAnswer) => void;
+  } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -34,7 +78,7 @@ export function FilesPane({ serverId }: Props) {
         setLocalHome(homeLocal);
         setLocalPath(homeLocal);
 
-        await runWithSessionSecret(serverId, () => api.sftpOpen(serverId));
+        await runWithSessionSecret(serverRef.current, () => api.sftpOpen(serverId));
         if (cancelled) return;
         const homeRemote = await api.sftpHome(serverId);
         if (cancelled) return;
@@ -52,7 +96,6 @@ export function FilesPane({ serverId }: Props) {
     })();
     return () => {
       cancelled = true;
-      void api.sftpClose(serverId).catch(() => undefined);
     };
   }, [serverId]);
 
@@ -61,40 +104,166 @@ export function FilesPane({ serverId }: Props) {
     setError(isError);
   };
 
-  const uploadLocalToRemote = async (localFilePath: string) => {
-    if (!remotePath) return;
-    const name = fileNameFromPath(localFilePath);
-    const remote = joinRemote(remotePath, name);
+  const updateItem = (id: string, fn: (item: TransferItem) => TransferItem) => {
+    itemsRef.current = itemsRef.current.map((i) => (i.id === id ? fn(i) : i));
+    setItems(itemsRef.current);
+  };
+
+  const removeItem = (id: string) => {
+    itemsRef.current = itemsRef.current.filter((i) => i.id !== id);
+    setItems(itemsRef.current);
+  };
+
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    let disposed = false;
+    void listen<TransferProgressEvent>("transfer-progress", (ev) => {
+      const { transferId, bytes, total } = ev.payload;
+      if (!itemsRef.current.some((i) => i.id === transferId)) return;
+      updateItem(transferId, (i) => updateProgress(i, bytes, total, Date.now()));
+    }).then((un) => {
+      if (disposed) un();
+      else unlisten = un;
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
+
+  const cancelTransfer = (id: string) => {
+    updateItem(id, cancelItem);
+    void api.sftpCancelTransfer(id).catch(() => undefined);
+  };
+
+  const clearFinished = () => {
+    itemsRef.current = itemsRef.current.filter((i) => !isTerminal(i.status));
+    setItems(itemsRef.current);
+  };
+
+  const askConflict = (name: string, destination: string) =>
+    new Promise<ConflictAnswer>((resolve) => setConflict({ name, destination, resolve }));
+
+  /**
+   * 파일을 차례로 전송한다. 대상에 같은 이름이 있으면 덮어쓰기/건너뛰기를 묻고,
+   * 하나가 실패해도 나머지를 계속하며 마지막에 요약 토스트를 보여준다.
+   */
+  const transferAll = async (
+    direction: TransferDirection,
+    files: TransferFile[],
+    destination: string,
+    existing: { names: string[]; caseInsensitive: boolean },
+    run: (file: TransferFile, id: string) => Promise<unknown>,
+    onDone: () => void,
+  ) => {
+    const verb = direction === "upload" ? "업로드" : "다운로드";
+    const queued = files.map((f) => ({ file: f, item: createItem(uuid(), f.name, direction) }));
+    itemsRef.current = [...itemsRef.current, ...queued.map((q) => q.item)];
+    setItems(itemsRef.current);
     setBusy(true);
-    report(`업로드: ${name} → ${remotePath}`);
+    let ok = 0;
+    let skipped = 0;
+    let failed = 0;
+    let policy: ConflictPolicy = "ask";
+    let aborted = false;
     try {
-      await api.sftpUpload(serverId, localFilePath, remote);
-      report(`업로드 완료: ${name}`);
-      setRemoteNonce((n) => n + 1);
-    } catch (e) {
-      report(String(e), true);
+      for (const { file, item } of queued) {
+        const current = () => itemsRef.current.find((i) => i.id === item.id);
+        if (aborted) {
+          updateItem(item.id, cancelItem);
+          continue;
+        }
+        if (!current() || current()!.status !== "queued") continue;
+        let decision = decideConflict(
+          hasName(existing.names, file.name, existing.caseInsensitive),
+          policy,
+        );
+        if (decision === "ask") {
+          const answer = await askConflict(file.name, destination);
+          policy = nextPolicy(policy, answer);
+          if (answer.action === "cancel") {
+            aborted = true;
+            updateItem(item.id, cancelItem);
+            continue;
+          }
+          decision = answer.action === "overwrite" ? "write" : "skip";
+        }
+        if (decision === "skip") {
+          skipped += 1;
+          removeItem(item.id);
+          continue;
+        }
+        if (!current() || current()!.status !== "queued") continue; // 대기 중 취소됨
+        updateItem(item.id, (i) => startItem(i, Date.now()));
+        try {
+          await run(file, item.id);
+          updateItem(item.id, finishItem);
+          ok += 1;
+        } catch (e) {
+          if (current()?.status === "cancelled") continue;
+          failed += 1;
+          updateItem(item.id, (i) => failItem(i, String(e)));
+        }
+      }
+      const cancelled = queued.filter(({ item }) => itemsRef.current.find((i) => i.id === item.id)?.status === "cancelled").length;
+      const parts = [`${ok}개 완료`];
+      if (failed) parts.push(`${failed}개 실패`);
+      if (skipped) parts.push(`${skipped}개 건너뜀`);
+      if (cancelled) parts.push(`${cancelled}개 취소`);
+      const summary = `${verb}: ${parts.join(", ")}`;
+      if (failed) toast.error(summary);
+      else toast.success(summary);
+      if (ok > 0) onDone();
     } finally {
       setBusy(false);
     }
   };
 
-  const downloadRemoteToLocal = async (remoteFilePath: string, name: string) => {
+  const uploadLocalToRemote = async (files: TransferFile[]) => {
+    if (!remotePath || files.length === 0) return;
+    const dest = remotePath;
+    let names: string[] = [];
+    try {
+      names = (await api.sftpList(serverId, dest)).map((e) => e.name);
+    } catch {
+      // 목록을 못 읽어도 전송은 시도한다. 서버가 기존 파일을 덮어쓴다.
+    }
+    await transferAll(
+      "upload",
+      files,
+      dest,
+      { names, caseInsensitive: false },
+      (f, id) =>
+        f.isDir
+          ? api.sftpUploadDir(serverId, f.path, joinRemote(dest, f.name), id)
+          : api.sftpUpload(serverId, f.path, joinRemote(dest, f.name), id),
+      () => setRemoteNonce((n) => n + 1),
+    );
+  };
+
+  const downloadRemoteToLocal = async (files: TransferFile[]) => {
     if (!localPath) {
       report("다운로드할 로컬 폴더를 선택하세요 (내 PC 제외)", true);
       return;
     }
-    const local = joinLocal(localPath, name);
-    setBusy(true);
-    report(`다운로드: ${name} → ${localPath}`);
+    const dest = localPath;
+    let names: string[] = [];
     try {
-      await api.sftpDownload(serverId, remoteFilePath, local);
-      report(`다운로드 완료: ${name}`);
-      setLocalNonce((n) => n + 1);
-    } catch (e) {
-      report(String(e), true);
-    } finally {
-      setBusy(false);
+      names = (await api.localList(dest)).map((e) => e.name);
+    } catch {
+      // 목록을 못 읽어도 전송은 시도한다.
     }
+    await transferAll(
+      "download",
+      files,
+      dest,
+      { names, caseInsensitive: isWindowsOs() },
+      (f, id) =>
+        f.isDir
+          ? api.sftpDownloadDir(serverId, f.path, joinLocal(dest, f.name), id)
+          : api.sftpDownload(serverId, f.path, joinLocal(dest, f.name), id),
+      () => setLocalNonce((n) => n + 1),
+    );
   };
 
   return (
@@ -105,24 +274,18 @@ export function FilesPane({ serverId }: Props) {
           <button
             type="button"
             className="btn primary"
-            disabled={busy || !localSelected || localSelected.isDir}
-            title="선택 파일을 원격 현재 폴더로 업로드"
-            onClick={() => {
-              if (localSelected) void uploadLocalToRemote(localSelected.path);
-            }}
+            disabled={busy || localSelected.length === 0}
+            title="선택한 파일과 폴더를 원격 현재 폴더로 업로드"
+            onClick={() => void uploadLocalToRemote(localSelected)}
           >
             업로드 →
           </button>
           <button
             type="button"
             className="btn"
-            disabled={busy || !remoteSelected || remoteSelected.isDir}
-            title="선택 파일을 로컬 현재 폴더로 다운로드"
-            onClick={() => {
-              if (remoteSelected) {
-                void downloadRemoteToLocal(remoteSelected.path, remoteSelected.name);
-              }
-            }}
+            disabled={busy || remoteSelected.length === 0}
+            title="선택한 파일과 폴더를 로컬 현재 폴더로 다운로드"
+            onClick={() => void downloadRemoteToLocal(remoteSelected)}
           >
             ← 다운로드
           </button>
@@ -145,10 +308,8 @@ export function FilesPane({ serverId }: Props) {
                 onStatus={report}
                 dropEnabled
                 dropHint={`로컬에 저장: ${localPath || "(폴더 선택 필요)"}`}
-                onDropPath={(p, source, name) => {
-                  if (source === "remote") {
-                    void downloadRemoteToLocal(p, name || fileNameFromPath(p));
-                  }
+                onDropItems={(source, dropped) => {
+                  if (source === "remote") void downloadRemoteToLocal(dropped);
                 }}
               />
             ) : (
@@ -170,10 +331,8 @@ export function FilesPane({ serverId }: Props) {
                 onStatus={report}
                 dropEnabled
                 dropHint={`원격에 업로드: ${remotePath}`}
-                onDropPath={(p, source) => {
-                  if (source === "local" || source === "os") {
-                    void uploadLocalToRemote(p);
-                  }
+                onDropItems={(source, dropped) => {
+                  if (source === "local" || source === "os") void uploadLocalToRemote(dropped);
                 }}
               />
             ) : (
@@ -183,6 +342,17 @@ export function FilesPane({ serverId }: Props) {
         </Group>
       </div>
 
+      <TransferPanel items={items} onCancel={cancelTransfer} onClearFinished={clearFinished} />
+      {conflict && (
+        <OverwriteModal
+          name={conflict.name}
+          destination={conflict.destination}
+          onAnswer={(answer) => {
+            conflict.resolve(answer);
+            setConflict(null);
+          }}
+        />
+      )}
       <div className={`fm-statusbar${error ? " error" : ""}`}>
         {status ||
           `로컬 ${localPath || "—"}  ↔  원격 ${remotePath || "—"}  ·  파일을 반대쪽으로 드래그하여 전송`}

@@ -29,6 +29,9 @@ function buildSystemPrompt(server: Server): string {
   ].join(" ");
 }
 
+/** Bytes read from the end of a log file before cutting down to the requested line count. */
+const LOG_TAIL_BYTES = 2 * 1024 * 1024;
+
 function tailLines(content: string, maxLines: number): string {
   const lines = content.split("\n");
   if (lines.length <= maxLines) return content;
@@ -100,6 +103,20 @@ export function AiChatPanel({ server, messages, onMessagesChange, onClose }: Pro
     unsubsRef.current = [];
   }, []);
 
+  const stopStreaming = async () => {
+    const requestId = requestIdRef.current;
+    if (!requestId) return;
+    try {
+      await api.aiCancel(requestId);
+    } catch (e) {
+      setError(String(e));
+    }
+    // Drop listeners so late chunks are ignored; the partial reply stays in the chat.
+    setStreaming(false);
+    requestIdRef.current = null;
+    cleanupListeners();
+  };
+
   const attachRemoteFile = async (path: string) => {
     const trimmed = path.trim();
     if (!trimmed) return;
@@ -107,7 +124,7 @@ export function AiChatPanel({ server, messages, onMessagesChange, onClose }: Pro
     setError(null);
     try {
       const content = await runWithSessionSecret(
-        server.id,
+        server,
         async () => {
           await api.sftpOpen(server.id);
           return api.sftpReadText(server.id, trimmed);
@@ -139,10 +156,10 @@ export function AiChatPanel({ server, messages, onMessagesChange, onClose }: Pro
     setError(null);
     try {
       const content = await runWithSessionSecret(
-        server.id,
+        server,
         async () => {
           await api.sftpOpen(server.id);
-          return api.sftpReadText(server.id, trimmed);
+          return api.sftpReadTail(server.id, trimmed, LOG_TAIL_BYTES);
         },
         "SFTP",
       );
@@ -265,7 +282,7 @@ export function AiChatPanel({ server, messages, onMessagesChange, onClose }: Pro
             className={`aichat-msg aichat-msg-${msg.role}${msg.role === "assistant" && !msg.content && streaming ? " is-streaming" : ""}`}
           >
             <div className="aichat-msg-role">
-              {msg.role === "user" ? "You" : msg.role === "assistant" ? "AI" : "System"}
+              {msg.role === "user" ? "나" : msg.role === "assistant" ? "AI" : "시스템"}
             </div>
             <pre className="aichat-msg-body">{msg.content || (streaming ? "…" : "")}</pre>
           </div>
@@ -352,9 +369,19 @@ export function AiChatPanel({ server, messages, onMessagesChange, onClose }: Pro
           rows={3}
           disabled={streaming}
         />
-        <button type="submit" className="btn primary aichat-send" disabled={streaming || !input.trim()}>
-          {streaming ? "응답 중…" : "전송"}
-        </button>
+        {streaming ? (
+          <button
+            type="button"
+            className="btn danger aichat-send"
+            onClick={() => void stopStreaming()}
+          >
+            중지
+          </button>
+        ) : (
+          <button type="submit" className="btn primary aichat-send" disabled={!input.trim()}>
+            전송
+          </button>
+        )}
       </form>
 
       {error && <div className="aichat-status aichat-status-err">{error}</div>}
