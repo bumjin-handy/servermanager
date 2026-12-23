@@ -89,7 +89,7 @@ export interface RemoteFileEntry {
   modified?: number | null;
 }
 
-export type PaneKind = "terminal" | "files" | "favorites";
+export type PaneKind = "terminal" | "files" | "favorites" | "local";
 
 export interface WorkspacePane {
   id: string;
@@ -105,6 +105,16 @@ export interface SshOutputEvent {
 
 export interface SshClosedEvent {
   sessionId: string;
+  reason: string;
+}
+
+export interface LocalTermOutputEvent {
+  termId: string;
+  data: string;
+}
+
+export interface LocalTermClosedEvent {
+  termId: string;
   reason: string;
 }
 

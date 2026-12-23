@@ -3,6 +3,7 @@ mod claude_cli;
 mod credential_vault;
 mod fs_plan;
 mod local_fs;
+mod local_terminal;
 mod models;
 mod sftp;
 mod ssh;
@@ -22,6 +23,7 @@ use sftp::SftpManager;
 use ssh::SshManager;
 use store::Store;
 use credential_vault::CredentialVault;
+use local_terminal::LocalTermManager;
 
 /// Returned when password/key is not yet in process memory for this server.
 pub const SECRET_REQUIRED: &str = "SECRET_REQUIRED";
@@ -38,6 +40,8 @@ struct AppState {
     ai_api_keys: Mutex<HashMap<String, String>>,
     /// Cancel flags for running AI chat requests, keyed by request id.
     ai_cancels: sftp::CancelRegistry,
+    /// 로컬 PTY 터미널 세션 관리자.
+    local_terms: LocalTermManager,
 }
 
 fn err_string(e: impl std::fmt::Display) -> String {
@@ -90,6 +94,47 @@ async fn tcp_check(host: String, port: u16) -> Result<bool, String> {
     }
     Ok(false)
 }
+
+// ─── 로컬 터미널 커맨드 ──────────────────────────────────────────────────────
+
+#[tauri::command]
+fn local_term_open(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    term_id: String,
+    shell: String,
+    cols: u16,
+    rows: u16,
+) -> Result<(), String> {
+    state.local_terms.open(app, term_id, shell, cols, rows)
+}
+
+#[tauri::command]
+fn local_term_write(
+    state: State<'_, AppState>,
+    term_id: String,
+    data: Vec<u8>,
+) -> Result<(), String> {
+    state.local_terms.write(&term_id, data)
+}
+
+#[tauri::command]
+fn local_term_resize(
+    state: State<'_, AppState>,
+    term_id: String,
+    cols: u16,
+    rows: u16,
+) -> Result<(), String> {
+    state.local_terms.resize(&term_id, cols, rows)
+}
+
+#[tauri::command]
+fn local_term_close(state: State<'_, AppState>, term_id: String) -> Result<(), String> {
+    state.local_terms.close(&term_id);
+    Ok(())
+}
+
+// ────────────────────────────────────────────────────────────────────────────
 
 #[tauri::command]
 fn list_servers(state: State<'_, AppState>) -> Result<Vec<Server>, String> {
@@ -933,6 +978,7 @@ mod tests {
             vault: Mutex::new(CredentialVault::load(dir).expect("vault")),
             ai_api_keys: Mutex::new(HashMap::new()),
             ai_cancels: sftp::CancelRegistry::default(),
+            local_terms: LocalTermManager::default(),
         }
     }
 
@@ -986,6 +1032,7 @@ pub fn run() {
                 vault: Mutex::new(vault),
                 ai_api_keys: Mutex::new(HashMap::new()),
                 ai_cancels: sftp::CancelRegistry::default(),
+                local_terms: LocalTermManager::default(),
             });
             Ok(())
         })
@@ -1056,6 +1103,10 @@ pub fn run() {
             read_local_file_base64,
             tcp_check,
             claude_cli_send,
+            local_term_open,
+            local_term_write,
+            local_term_resize,
+            local_term_close,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

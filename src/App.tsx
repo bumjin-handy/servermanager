@@ -34,6 +34,7 @@ import {
 import { SessionStatusDot, StatusDot } from "./components/StatusDot";
 import { useSessionStatusVersion } from "./hooks/useSessionStatusVersion";
 import { TerminalPane, type TerminalHandle, sendCtrlC, writeToSession } from "./components/TerminalPane";
+import { LocalTermPane } from "./components/LocalTermPane";
 import { joinLocal, toNativeLocalPath } from "./components/fileManagerShared";
 import type { AuthType, ChatMessage, Server, WorkspacePane } from "./types";
 import { openPath } from "@tauri-apps/plugin-opener";
@@ -559,6 +560,24 @@ function App() {
     return sessionId;
   };
 
+  const openLocalTermPane = () => {
+    if (!selectedId) return;
+    const termId = crypto.randomUUID();
+    const shell = navigator.platform.startsWith("Win") ? "powershell.exe" : (import.meta.env.SHELL ?? "/bin/bash");
+    const pane: import("./types").WorkspacePane = {
+      id: crypto.randomUUID(),
+      kind: "local",
+      sessionId: termId,  // termId를 sessionId 슬롯에 보관
+      title: `로컬 (${shell.split(/[/\\]/).pop()})`,
+    };
+    patchSelected((current) => ({
+      ...current,
+      overlay: closeFiles(current.overlay),
+      panes: [...current.panes, pane],
+      activePaneId: pane.id,
+    }));
+  };
+
   const onRunCommand = (
     value: string,
     run: boolean,
@@ -795,6 +814,17 @@ function App() {
                           }
                         />
                       )}
+                      {pane.kind === "local" && pane.sessionId && (
+                        <LocalTermPane
+                          termId={pane.sessionId}
+                          shell={navigator.platform.startsWith("Win") ? "powershell.exe" : (import.meta.env.SHELL ?? "/bin/bash")}
+                          active={
+                            visible &&
+                            workspace.overlay !== "files" &&
+                            workspace.activePaneId === pane.id
+                          }
+                        />
+                      )}
                       {pane.kind === "favorites" && (
                         <FavoritesPanel
                           serverId={server.id}
@@ -1022,6 +1052,14 @@ function App() {
                 onClick={addTerminal}
               >
                 새 터미널
+              </button>
+              <button
+                className="btn"
+                type="button"
+                title="로컬 터미널 열기 (PowerShell / cmd)"
+                onClick={openLocalTermPane}
+              >
+                로컬 쉘
               </button>
 
               {/* ── 탐색: 파일·Config 관련 ── */}

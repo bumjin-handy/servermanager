@@ -79,6 +79,14 @@ export const api = {
   tcpCheck: (host: string, port: number) => invoke<boolean>("tcp_check", { host, port }),
   claudeCliSend: (requestId: string, prompt: string, content: string, workDir?: string) =>
     invoke<void>("claude_cli_send", { requestId, prompt, content, workDir: workDir ?? null }),
+  localTermOpen: (termId: string, shell: string, cols: number, rows: number) =>
+    invoke<void>("local_term_open", { termId, shell, cols, rows }),
+  localTermWrite: (termId: string, data: number[]) =>
+    invoke<void>("local_term_write", { termId, data }),
+  localTermResize: (termId: string, cols: number, rows: number) =>
+    invoke<void>("local_term_resize", { termId, cols, rows }),
+  localTermClose: (termId: string) =>
+    invoke<void>("local_term_close", { termId }),
   suggestEnvPath: (serverName: string, host?: string) =>
     invoke<string>("suggest_env_path", { serverName, host: host ?? null }),
   testEnvFile: (path: string) => invoke<string>("test_env_file", { path }),
