@@ -7,6 +7,7 @@
  *  - Search (highlight every match + jump), log-level filter, timestamp toggle
  *  - Line-count badge, auto-scroll toggle, clear, fullscreen, save dialog
  *  - Line selection mode: checkboxes, right-click menu and toolbar copy/save/SQL Bind
+ *  - 원격 grep 검색: `grep -n -E` on the remote file; regex highlight, context lines
  */
 import {
   useEffect,
@@ -23,12 +24,15 @@ import type { Server } from "../types";
 import { toNativeLocalPath } from "./fileManagerShared";
 import { toast } from "../lib/toast";
 import { useLogStream } from "../hooks/useLogStream";
+import { useGrepSearch } from "../hooks/useGrepSearch";
 import { useBatchedLines } from "../hooks/useBatchedLines";
 import {
   clampMenuPosition,
   defaultLogFileName,
   nextMatchIndex,
   splitByMatches,
+  splitByRegex,
+  type GrepResultLine,
   type LogLevel,
   type ParsedLogLine,
 } from "../lib/logParse";
@@ -36,8 +40,8 @@ import {
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
-/** A received log line; `seq` doubles as its id and stable line number. */
 type LogLine = ParsedLogLine;
+type ViewMode = "tail" | "grep";
 
 interface Props {
   server: Server;
@@ -46,9 +50,8 @@ interface Props {
 }
 
 // ---------------------------------------------------------------------------
-// Helpers
+// Constants
 // ---------------------------------------------------------------------------
-/** Level rendering */
 const LEVEL_COLORS: Record<LogLevel, string> = {
   ERROR: "#f85149",
   WARN:  "#e3b341",
@@ -59,11 +62,13 @@ const LEVEL_COLORS: Record<LogLevel, string> = {
 
 const LEVEL_ORDER: Record<LogLevel, number> = { ALL: 0, DEBUG: 1, INFO: 2, WARN: 3, ERROR: 4 };
 
-/** 한 줄 높이(px). font-size 12px * line-height 1.5 = 18px, 줄바꿈 끔 모드의 고정 높이. */
 const ROW_HEIGHT = 18;
-/** 가상 목록이 아직 크기를 재지 못했을 때(첫 렌더 등) 쓰는 높이. */
 const DEFAULT_LIST_HEIGHT = 600;
+const MAX_GREP_LINES = 10_000;
 
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
 function levelPassesFilter(lineLevel: LogLevel, filter: LogLevel): boolean {
   if (filter === "ALL") return true;
   return LEVEL_ORDER[lineLevel] >= LEVEL_ORDER[filter];
@@ -80,6 +85,9 @@ function highlightText(text: string, searchLower: string) {
   );
 }
 
+// ---------------------------------------------------------------------------
+// LogRow (tail mode)
+// ---------------------------------------------------------------------------
 interface LogRowProps {
   rows: LogLine[];
   showTs: boolean;
@@ -115,7 +123,6 @@ function LogRow({
       ? line.text.slice(line.ts.length).trimStart()
       : line.text;
   const isSelected = selectedIds.has(line.seq);
-  // 줄바꿈 끔 모드에서는 가장 긴 줄 너비까지 가로 스크롤이 되도록 행 너비를 내용에 맞춘다.
   const rowStyle = wordWrap ? style : { ...style, width: "max-content", minWidth: "100%" };
 
   return (
@@ -148,10 +155,88 @@ function LogRow({
 }
 
 // ---------------------------------------------------------------------------
+// GrepRow (grep mode)
+// ---------------------------------------------------------------------------
+interface GrepRowProps {
+  rows: GrepResultLine[];
+  pattern: string;
+  selectedIds: Set<number>;
+  selectionMode: boolean;
+  onToggle: (id: number) => void;
+  onContext: (e: MouseEvent, line: GrepResultLine) => void;
+}
+
+function GrepRow({
+  index,
+  style,
+  ariaAttributes,
+  rows,
+  pattern,
+  selectedIds,
+  selectionMode,
+  onToggle,
+  onContext,
+}: RowComponentProps<GrepRowProps>) {
+  const line = rows[index];
+  if (!line) return null;
+
+  if (line.isSep) {
+    return (
+      <div {...ariaAttributes} style={style} className="rlv-line rlv-grep-sep">
+        <span className="rlv-grep-sep-line" />
+      </div>
+    );
+  }
+
+  const isSelected = selectedIds.has(line.seq);
+  const className = [
+    "rlv-line",
+    line.isMatch ? "rlv-grep-match" : "rlv-grep-ctx",
+    isSelected ? "rlv-line-selected" : "",
+    selectionMode ? "rlv-line-selectable" : "",
+  ].filter(Boolean).join(" ");
+
+  return (
+    <div
+      {...ariaAttributes}
+      data-line-id={line.seq}
+      className={className}
+      style={style}
+      onClick={selectionMode ? () => onToggle(line.seq) : undefined}
+      onContextMenu={selectionMode ? (e) => onContext(e, line) : undefined}
+    >
+      {selectionMode && (
+        <input
+          type="checkbox"
+          className="rlv-line-check"
+          checked={isSelected}
+          onChange={() => onToggle(line.seq)}
+          onClick={(e) => e.stopPropagation()}
+          aria-label={`결과 ${line.seq}번째 선택`}
+        />
+      )}
+      {line.lineNum !== null && (
+        <span className="rlv-grep-linenum">{line.lineNum}</span>
+      )}
+      <span className="rlv-line-text">
+        {line.isMatch && pattern
+          ? splitByRegex(line.text, pattern).map((seg, i) =>
+              seg.match ? <mark key={i} className="log-highlight">{seg.text}</mark> : seg.text
+            )
+          : line.text}
+      </span>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Component
 // ---------------------------------------------------------------------------
 export function RemoteLogViewer({ server, onClose, onSendToSqlBind }: Props) {
-  // ── state ──────────────────────────────────────────────────────────────
+  // ── view mode ────────────────────────────────────────────────────────────
+  const [mode, setMode] = useState<ViewMode>("tail");
+
+  // ── tail state ───────────────────────────────────────────────────────────
   const [selectedPath, setSelectedPath] = useState<string>(() =>
     server.logCollectPaths?.[0] ?? ""
   );
@@ -168,28 +253,49 @@ export function RemoteLogViewer({ server, onClose, onSendToSqlBind }: Props) {
   const [selectedIds, setSelectedIds] = useState<Set<number>>(() => new Set());
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null);
 
+  // ── grep state ───────────────────────────────────────────────────────────
+  const [grepPattern, setGrepPattern] = useState("");
+  const [grepContextLines, setGrepContextLines] = useState(0);
+  const {
+    items: grepLines,
+    push: pushGrepLines,
+    clear: clearGrepLines,
+  } = useBatchedLines<GrepResultLine>(MAX_GREP_LINES);
+
+  // ── refs ─────────────────────────────────────────────────────────────────
   const listRef = useListRef(null);
+  const grepListRef = useListRef(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const ctxMenuRef = useRef<HTMLDivElement>(null);
-  // 줄바꿈 모드에서만 쓰는 측정된 행 높이 캐시. 모드가 바뀌면 비운다.
   const dynamicRowHeight = useDynamicRowHeight({
     defaultRowHeight: ROW_HEIGHT,
     key: wordWrap ? "wrap" : "nowrap",
   });
 
+  // ── hooks ─────────────────────────────────────────────────────────────────
   const {
     streaming,
-    status,
-    statusErr,
-    setStatus,
-    setStatusErr,
-    start,
-    stop: stopStream,
+    status: tailStatus,
+    statusErr: tailStatusErr,
+    setStatus: setTailStatus,
+    start: startTail,
+    stop: stopTail,
   } = useLogStream(server, appendLines);
 
-  // ── computed ────────────────────────────────────────────────────────────
+  const {
+    running: grepRunning,
+    done: grepDone,
+    status: grepStatus,
+    statusErr: grepStatusErr,
+    setStatus: setGrepStatus,
+    search: runGrepSearch,
+    stop: stopGrep,
+  } = useGrepSearch(server, pushGrepLines);
+
+  // ── computed ──────────────────────────────────────────────────────────────
   const activePath = customPath.trim() || selectedPath;
 
+  // tail computed
   const searchLower = search.toLowerCase();
   const filteredLines = useMemo(() => {
     return lines.filter(
@@ -199,24 +305,43 @@ export function RemoteLogViewer({ server, onClose, onSendToSqlBind }: Props) {
     );
   }, [lines, levelFilter, searchLower]);
 
-  // While searching, every visible line is a match.
   const matchCount = searchLower ? filteredLines.length : 0;
   const currentMatchId =
     searchLower && matchIdx >= 0 && matchIdx < filteredLines.length
       ? filteredLines[matchIdx].seq
       : null;
 
-  const selectedLines = useMemo(
-    () => filteredLines.filter((l) => selectedIds.has(l.seq)),
-    [filteredLines, selectedIds]
+  // grep computed
+  const grepMatchLines = useMemo(
+    () => grepLines.filter((l) => !l.isSep),
+    [grepLines],
   );
 
-  // ── auto-scroll ──────────────────────────────────────────────────────────
+  // unified selected lines (works for both modes)
+  const tailSelectedLines = useMemo(
+    () => filteredLines.filter((l) => selectedIds.has(l.seq)),
+    [filteredLines, selectedIds],
+  );
+  const grepSelectedLines = useMemo(
+    () => grepMatchLines.filter((l) => selectedIds.has(l.seq)),
+    [grepMatchLines, selectedIds],
+  );
+  const selectedLines: Array<{ text: string }> =
+    mode === "tail" ? tailSelectedLines : grepSelectedLines;
+
+  // ── auto-scroll (tail) ────────────────────────────────────────────────────
   useEffect(() => {
-    if (autoScroll && filteredLines.length > 0) {
+    if (mode === "tail" && autoScroll && filteredLines.length > 0) {
       listRef.current?.scrollToRow({ index: filteredLines.length - 1, align: "end" });
     }
-  }, [filteredLines, autoScroll, listRef]);
+  }, [filteredLines, autoScroll, mode, listRef]);
+
+  // scroll to bottom of grep results when done
+  useEffect(() => {
+    if (mode === "grep" && grepDone && grepLines.length > 0) {
+      // intentionally no auto-scroll; results are static
+    }
+  }, [grepDone, grepLines.length, mode]);
 
   useEffect(() => {
     setMatchIdx(-1);
@@ -225,11 +350,23 @@ export function RemoteLogViewer({ server, onClose, onSendToSqlBind }: Props) {
   // Drop selections for lines that no longer exist
   useEffect(() => {
     setSelectedIds((prev) => {
-      const lineIds = new Set(lines.map((l) => l.seq));
-      const next = new Set([...prev].filter((id) => lineIds.has(id)));
+      const all = mode === "tail"
+        ? new Set(lines.map((l) => l.seq))
+        : new Set(grepMatchLines.map((l) => l.seq));
+      const next = new Set([...prev].filter((id) => all.has(id)));
       return next.size === prev.size ? prev : next;
     });
-  }, [lines]);
+  }, [lines, grepMatchLines, mode]);
+
+  // Stop streams and clear selection on mode switch
+  useEffect(() => {
+    setSelectedIds(new Set());
+    setSelectionMode(false);
+    setCtxMenu(null);
+    if (mode === "grep") void stopTail();
+    else void stopGrep();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode]);
 
   useEffect(() => {
     if (!ctxMenu) return;
@@ -245,7 +382,6 @@ export function RemoteLogViewer({ server, onClose, onSendToSqlBind }: Props) {
     };
   }, [ctxMenu]);
 
-  // Keep the context menu inside the window once its size is known.
   useLayoutEffect(() => {
     if (!ctxMenu || !ctxMenuRef.current) return;
     const rect = ctxMenuRef.current.getBoundingClientRect();
@@ -260,14 +396,20 @@ export function RemoteLogViewer({ server, onClose, onSendToSqlBind }: Props) {
     if (pos.x !== ctxMenu.x || pos.y !== ctxMenu.y) setCtxMenu(pos);
   }, [ctxMenu]);
 
-  // ── stream controls ──────────────────────────────────────────────────────
+  // ── stream controls ───────────────────────────────────────────────────────
   const startStream = async () => {
     clearLines();
     setAutoScroll(true);
-    await start(activePath);
+    await startTail(activePath);
   };
 
-  const lineContent = (line: LogLine) => line.text;
+  const runGrep = async () => {
+    clearGrepLines();
+    await runGrepSearch(activePath, grepPattern, grepContextLines);
+  };
+
+  // ── actions ───────────────────────────────────────────────────────────────
+  const lineContent = (line: { text: string }) => line.text;
 
   const writeTextToClipboard = async (content: string) => {
     try {
@@ -301,12 +443,21 @@ export function RemoteLogViewer({ server, onClose, onSendToSqlBind }: Props) {
     return true;
   };
 
-  // ── download ──────────────────────────────────────────────────────────────
   const downloadLog = async () => {
     if (filteredLines.length === 0) return;
     const content = filteredLines.map(lineContent).join("\n");
     try {
       if (await saveTextToFile(content, "로그 저장")) toast.success("로그를 저장했습니다.");
+    } catch (e) {
+      toast.error(String(e));
+    }
+  };
+
+  const downloadGrepResults = async () => {
+    const content = grepMatchLines.map(lineContent).join("\n");
+    if (!content) return;
+    try {
+      if (await saveTextToFile(content, "검색 결과 저장")) toast.success("검색 결과를 저장했습니다.");
     } catch (e) {
       toast.error(String(e));
     }
@@ -332,7 +483,8 @@ export function RemoteLogViewer({ server, onClose, onSendToSqlBind }: Props) {
   };
 
   const selectAllVisible = () => {
-    setSelectedIds(new Set(filteredLines.map((l) => l.seq)));
+    if (mode === "tail") setSelectedIds(new Set(filteredLines.map((l) => l.seq)));
+    else setSelectedIds(new Set(grepMatchLines.map((l) => l.seq)));
   };
 
   const copySelectedLines = async () => {
@@ -343,8 +495,8 @@ export function RemoteLogViewer({ server, onClose, onSendToSqlBind }: Props) {
       toast.error("클립보드 복사에 실패했습니다.");
       return;
     }
-    setStatus(`${selectedLines.length}줄 복사됨`);
-    setStatusErr(false);
+    if (mode === "tail") setTailStatus(`${selectedLines.length}줄 복사됨`);
+    else setGrepStatus(`${selectedLines.length}줄 복사됨`);
   };
 
   const saveSelectedLines = async () => {
@@ -377,12 +529,20 @@ export function RemoteLogViewer({ server, onClose, onSendToSqlBind }: Props) {
     setCtxMenu({ x: e.clientX, y: e.clientY });
   };
 
+  const onGrepLineContextMenu = (e: MouseEvent, line: GrepResultLine) => {
+    if (!selectionMode || line.isSep) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (selectedIds.size === 0) setSelectedIds(new Set([line.seq]));
+    setCtxMenu({ x: e.clientX, y: e.clientY });
+  };
+
   const runCtxAction = (action: () => void | Promise<void>) => {
     setCtxMenu(null);
     void action();
   };
 
-  // ── search navigation ────────────────────────────────────────────────────
+  // ── search navigation (tail) ──────────────────────────────────────────────
   const jumpToMatch = (dir: 1 | -1) => {
     const next = nextMatchIndex(matchIdx, dir, matchCount);
     if (next < 0) return;
@@ -391,6 +551,7 @@ export function RemoteLogViewer({ server, onClose, onSendToSqlBind }: Props) {
     listRef.current?.scrollToRow({ index: next, align: "center" });
   };
 
+  // ── row props ─────────────────────────────────────────────────────────────
   const rowProps = useMemo<LogRowProps>(
     () => ({
       rows: filteredLines,
@@ -403,10 +564,27 @@ export function RemoteLogViewer({ server, onClose, onSendToSqlBind }: Props) {
       onToggle: toggleLineSelection,
       onContext: onLineContextMenu,
     }),
-    // toggleLineSelection / onLineContextMenu 는 상태 setter 와 selectedIds 만 쓴다.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [filteredLines, showTs, searchLower, currentMatchId, selectedIds, selectionMode, wordWrap],
   );
+
+  const grepRowProps = useMemo<GrepRowProps>(
+    () => ({
+      rows: grepLines,
+      pattern: grepPattern,
+      selectedIds,
+      selectionMode,
+      onToggle: toggleLineSelection,
+      onContext: onGrepLineContextMenu,
+    }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [grepLines, grepPattern, selectedIds, selectionMode],
+  );
+
+  // ── derived status ────────────────────────────────────────────────────────
+  const status = mode === "tail" ? tailStatus : grepStatus;
+  const statusErr = mode === "tail" ? tailStatusErr : grepStatusErr;
+  const isActive = mode === "tail" ? streaming : grepRunning;
 
   // ── layout ────────────────────────────────────────────────────────────────
   const wrapClass = fullscreen ? "rlv-wrap rlv-fullscreen" : "rlv-wrap";
@@ -415,7 +593,25 @@ export function RemoteLogViewer({ server, onClose, onSendToSqlBind }: Props) {
     <div className={wrapClass}>
       {/* ── header bar ───────────────────────────────────────────────── */}
       <div className="rlv-header">
-        <span className="rlv-title">로그 뷰어 — {server.name}</span>
+        <div className="rlv-title-row">
+          <span className="rlv-title">로그 뷰어 — {server.name}</span>
+          <div className="rlv-mode-toggle" role="group" aria-label="뷰어 모드">
+            <button
+              className={`rlv-mode-btn${mode === "tail" ? " is-active" : ""}`}
+              onClick={() => setMode("tail")}
+              title="실시간 tail -F 스트리밍"
+            >
+              실시간
+            </button>
+            <button
+              className={`rlv-mode-btn${mode === "grep" ? " is-active" : ""}`}
+              onClick={() => setMode("grep")}
+              title="원격 파일에서 grep -n -E 검색"
+            >
+              원격 검색
+            </button>
+          </div>
+        </div>
 
         {/* path selector */}
         <div className="rlv-path-row">
@@ -427,7 +623,7 @@ export function RemoteLogViewer({ server, onClose, onSendToSqlBind }: Props) {
                 setSelectedPath(e.target.value);
                 setCustomPath("");
               }}
-              disabled={streaming}
+              disabled={isActive}
             >
               {server.logCollectPaths.map((p) => (
                 <option key={p} value={p}>{p}</option>
@@ -439,29 +635,43 @@ export function RemoteLogViewer({ server, onClose, onSendToSqlBind }: Props) {
             type="text"
             placeholder="직접 입력 (예: /var/log/app.log)"
             value={customPath}
-            disabled={streaming}
+            disabled={isActive}
             onChange={(e) => setCustomPath(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && !streaming) void startStream();
+              if (e.key === "Enter" && !isActive) {
+                void (mode === "tail" ? startStream() : runGrep());
+              }
             }}
           />
         </div>
 
         <div className="rlv-header-actions">
-          {!streaming ? (
-            <button className="btn primary rlv-btn" onClick={() => void startStream()}>
-              ▶ 스트림
-            </button>
+          {mode === "tail" ? (
+            !streaming ? (
+              <button className="btn primary rlv-btn" onClick={() => void startStream()}>
+                ▶ 스트림
+              </button>
+            ) : (
+              <button className="btn danger rlv-btn" onClick={() => void stopTail()}>
+                ■ 중지
+              </button>
+            )
           ) : (
-            <button className="btn danger rlv-btn" onClick={() => void stopStream()}>
-              ■ 중지
-            </button>
+            !grepRunning ? (
+              <button
+                className="btn primary rlv-btn"
+                onClick={() => void runGrep()}
+                disabled={!activePath.trim() || !grepPattern.trim()}
+              >
+                🔍 검색
+              </button>
+            ) : (
+              <button className="btn danger rlv-btn" onClick={() => void stopGrep()}>
+                ■ 취소
+              </button>
+            )
           )}
-          <button
-            className="icon-btn rlv-btn"
-            title="닫기"
-            onClick={onClose}
-          >
+          <button className="icon-btn rlv-btn" title="닫기" onClick={onClose}>
             ×
           </button>
         </div>
@@ -469,239 +679,382 @@ export function RemoteLogViewer({ server, onClose, onSendToSqlBind }: Props) {
 
       {/* ── log area ─────────────────────────────────────────────────── */}
       <div className="rlv-log-section">
-        {/* toolbar */}
+        {/* ── toolbar ─────────────────────────────────────────────────── */}
         <div className="rlv-toolbar">
-          <span className="rlv-line-badge">
-            줄 수: <strong>{filteredLines.length}</strong>
-            {lines.length !== filteredLines.length && (
-              <span className="muted"> / {lines.length}</span>
-            )}
-          </span>
-
-          <div className="rlv-select-group">
-            <button
-              className={`rlv-select-toggle${selectionMode ? " is-active" : ""}`}
-              title={selectionMode ? "로그 선택 종료" : "로그 선택"}
-              onClick={toggleSelectionMode}
-            >
-              로그선택
-            </button>
-            {selectionMode && (
-              <span className="rlv-line-badge">
-                선택: <strong>{selectedIds.size}</strong>
-              </span>
-            )}
-          </div>
-
-          {selectionMode && (
+          {mode === "tail" ? (
+            /* ── TAIL toolbar ─────────────────────────────────── */
             <>
+              <span className="rlv-line-badge">
+                줄 수: <strong>{filteredLines.length}</strong>
+                {lines.length !== filteredLines.length && (
+                  <span className="muted"> / {lines.length}</span>
+                )}
+              </span>
+
+              <div className="rlv-select-group">
+                <button
+                  className={`rlv-select-toggle${selectionMode ? " is-active" : ""}`}
+                  title={selectionMode ? "로그 선택 종료" : "로그 선택"}
+                  onClick={toggleSelectionMode}
+                >
+                  로그선택
+                </button>
+                {selectionMode && (
+                  <span className="rlv-line-badge">
+                    선택: <strong>{selectedIds.size}</strong>
+                  </span>
+                )}
+              </div>
+
+              {selectionMode && (
+                <>
+                  <button
+                    className="rlv-select-action"
+                    title="표시된 로그 전체 선택"
+                    disabled={filteredLines.length === 0}
+                    onClick={selectAllVisible}
+                  >
+                    전체선택
+                  </button>
+                  <button
+                    className="rlv-select-action"
+                    title="선택한 로그 복사"
+                    disabled={selectedLines.length === 0}
+                    onClick={() => void copySelectedLines()}
+                  >
+                    복사
+                  </button>
+                  <button
+                    className="rlv-select-action"
+                    title="선택한 로그를 파일로 저장"
+                    disabled={selectedLines.length === 0}
+                    onClick={() => void saveSelectedLines()}
+                  >
+                    저장
+                  </button>
+                </>
+              )}
+
+              <div className="rlv-toolbar-sep" />
+
+              {/* search */}
+              <div className="rlv-search-wrap">
+                <input
+                  ref={searchRef}
+                  className="rlv-search"
+                  type="text"
+                  placeholder="로그 검색…"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") jumpToMatch(e.shiftKey ? -1 : 1);
+                  }}
+                />
+                {searchLower && (
+                  <span className="rlv-match-count">
+                    {matchCount > 0 ? `${matchIdx >= 0 ? matchIdx + 1 : 0}/${matchCount}` : "0"}
+                  </span>
+                )}
+              </div>
+              <button className="icon-btn rlv-icon-btn" title="이전 결과 (Shift+Enter)" onClick={() => jumpToMatch(-1)}>↑</button>
+              <button className="icon-btn rlv-icon-btn" title="다음 결과 (Enter)" onClick={() => jumpToMatch(1)}>↓</button>
+
+              {/* refresh */}
               <button
-                className="rlv-select-action"
-                title="표시된 로그 전체 선택"
+                className="icon-btn rlv-icon-btn"
+                title="재시작"
+                disabled={!activePath.trim()}
+                onClick={() => void startStream()}
+              >
+                <svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor">
+                  <path d="M13.65 2.35A8 8 0 1 0 15 8h-1.5a6.5 6.5 0 1 1-1.4-4.05l-1.6 1.6H15V1l-1.35 1.35z"/>
+                </svg>
+              </button>
+
+              {/* play/stop */}
+              {streaming ? (
+                <button className="icon-btn rlv-icon-btn" title="중지" onClick={() => void stopTail()}>
+                  <svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor"><rect x="3" y="3" width="10" height="10"/></svg>
+                </button>
+              ) : (
+                <button className="icon-btn rlv-icon-btn" title="스트림 시작" onClick={() => void startStream()}>
+                  <svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor"><path d="M4 2l10 6-10 6V2z"/></svg>
+                </button>
+              )}
+
+              {/* download */}
+              <button
+                className="icon-btn rlv-icon-btn"
+                title="로그 다운로드"
                 disabled={filteredLines.length === 0}
-                onClick={selectAllVisible}
+                onClick={() => void downloadLog()}
               >
-                전체선택
+                <svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor">
+                  <path d="M8 12l-4-4h2.5V3h3v5H12L8 12zm-5 2h10v1.5H3V14z"/>
+                </svg>
               </button>
-              <button
-                className="rlv-select-action"
-                title="선택한 로그 복사"
-                disabled={selectedLines.length === 0}
-                onClick={() => void copySelectedLines()}
+
+              <div className="rlv-toolbar-sep" />
+
+              {/* level filter */}
+              <select
+                className="rlv-level-select"
+                value={levelFilter}
+                onChange={(e) => setLevelFilter(e.target.value as LogLevel)}
+                title="레벨 필터"
               >
-                복사
+                <option value="ALL">ALL</option>
+                <option value="DEBUG">DEBUG+</option>
+                <option value="INFO">INFO+</option>
+                <option value="WARN">WARN+</option>
+                <option value="ERROR">ERROR</option>
+              </select>
+
+              {/* timestamp toggle */}
+              <button
+                className={`icon-btn rlv-icon-btn${showTs ? " rlv-icon-btn-active" : ""}`}
+                title={showTs ? "타임스탬프 숨기기" : "타임스탬프 표시"}
+                onClick={() => setShowTs((v) => !v)}
+              >
+                <svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor">
+                  <path d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1zm0 1.5a5.5 5.5 0 1 1 0 11A5.5 5.5 0 0 1 8 2.5zM7.25 5v3.31l2.22 2.22.97-.97L8.75 8V5h-1.5z"/>
+                </svg>
               </button>
+
+              {/* auto-scroll toggle */}
               <button
-                className="rlv-select-action"
-                title="선택한 로그를 파일로 저장"
-                disabled={selectedLines.length === 0}
-                onClick={() => void saveSelectedLines()}
+                className={`icon-btn rlv-icon-btn${autoScroll ? " rlv-icon-btn-active" : ""}`}
+                title={autoScroll ? "자동 스크롤 OFF" : "자동 스크롤 ON"}
+                onClick={() => setAutoScroll((v) => !v)}
               >
-                저장
+                <svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor">
+                  <path d="M8 11l-4-4h8l-4 4zM4 5h8v1.5H4V5z"/>
+                </svg>
+              </button>
+
+              <label className="rlv-word-wrap-toggle" title="체크 시 긴 줄을 줄바꿈, 해제 시 가로 스크롤">
+                <input
+                  type="checkbox"
+                  checked={wordWrap}
+                  onChange={(e) => setWordWrap(e.target.checked)}
+                />
+                줄바꿈
+              </label>
+
+              {/* clear */}
+              <button className="icon-btn rlv-icon-btn" title="로그 지우기" onClick={clearLines}>
+                <svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor">
+                  <path d="M2 4h1l1 9h8l1-9h1V3H2v1zm3 0h6l-.9 8H5.9L5 4zm2-3h2v1H7V1z"/>
+                </svg>
+              </button>
+
+              {/* fullscreen */}
+              <button
+                className={`icon-btn rlv-icon-btn${fullscreen ? " rlv-icon-btn-active" : ""}`}
+                title={fullscreen ? "전체화면 종료" : "전체화면"}
+                onClick={() => setFullscreen((v) => !v)}
+              >
+                {fullscreen ? (
+                  <svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor">
+                    <path d="M5.5 1v3.5H2v1.5h5V1H5.5zm5 0H9v5h5V4.5h-3.5V1zM2 10v1.5h3.5V15H7v-5H2zm7 4.5V15h1.5v-3.5H14V10H9v5z"/>
+                  </svg>
+                ) : (
+                  <svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor">
+                    <path d="M1 1h5v1.5H2.5V5H1V1zm9 0h5v4h-1.5V2.5H10V1zM1 11h1.5v2.5H5V15H1v-4zm13 2.5H11.5V15H15v-4h-1.5v2.5z"/>
+                  </svg>
+                )}
+              </button>
+            </>
+          ) : (
+            /* ── GREP toolbar ─────────────────────────────────── */
+            <>
+              <span className="rlv-line-badge">
+                {grepRunning
+                  ? `검색 중… ${grepLines.length > 0 ? grepMatchLines.length + "줄" : ""}`
+                  : grepMatchLines.length > 0
+                    ? <>결과: <strong>{grepMatchLines.length}</strong>줄</>
+                    : "결과 없음"}
+              </span>
+
+              <div className="rlv-select-group">
+                <button
+                  className={`rlv-select-toggle${selectionMode ? " is-active" : ""}`}
+                  title={selectionMode ? "선택 종료" : "결과 선택"}
+                  onClick={toggleSelectionMode}
+                >
+                  선택
+                </button>
+                {selectionMode && (
+                  <span className="rlv-line-badge">
+                    선택: <strong>{selectedIds.size}</strong>
+                  </span>
+                )}
+              </div>
+
+              {selectionMode && (
+                <>
+                  <button
+                    className="rlv-select-action"
+                    disabled={grepMatchLines.length === 0}
+                    onClick={selectAllVisible}
+                  >
+                    전체선택
+                  </button>
+                  <button
+                    className="rlv-select-action"
+                    disabled={selectedLines.length === 0}
+                    onClick={() => void copySelectedLines()}
+                  >
+                    복사
+                  </button>
+                  <button
+                    className="rlv-select-action"
+                    disabled={selectedLines.length === 0}
+                    onClick={() => void saveSelectedLines()}
+                  >
+                    저장
+                  </button>
+                </>
+              )}
+
+              <div className="rlv-toolbar-sep" />
+
+              {/* pattern input */}
+              <input
+                className="rlv-grep-pattern"
+                type="text"
+                placeholder="grep 패턴 (정규식, 예: ERROR|Exception)"
+                value={grepPattern}
+                onChange={(e) => setGrepPattern(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !grepRunning && activePath.trim() && grepPattern.trim()) {
+                    void runGrep();
+                  }
+                }}
+                spellCheck={false}
+              />
+
+              {/* context lines */}
+              <select
+                className="rlv-grep-ctx-select"
+                value={grepContextLines}
+                onChange={(e) => setGrepContextLines(Number(e.target.value))}
+                title="검색 결과 주변 컨텍스트 줄 수"
+                disabled={grepRunning}
+              >
+                <option value="0">컨텍스트 없음</option>
+                <option value="3">±3줄</option>
+                <option value="5">±5줄</option>
+                <option value="10">±10줄</option>
+              </select>
+
+              <div className="rlv-toolbar-sep" />
+
+              {/* download all results */}
+              <button
+                className="icon-btn rlv-icon-btn"
+                title="검색 결과 저장"
+                disabled={grepMatchLines.length === 0}
+                onClick={() => void downloadGrepResults()}
+              >
+                <svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor">
+                  <path d="M8 12l-4-4h2.5V3h3v5H12L8 12zm-5 2h10v1.5H3V14z"/>
+                </svg>
+              </button>
+
+              {/* clear */}
+              <button
+                className="icon-btn rlv-icon-btn"
+                title="결과 지우기"
+                onClick={() => { clearGrepLines(); setGrepStatus(null); }}
+              >
+                <svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor">
+                  <path d="M2 4h1l1 9h8l1-9h1V3H2v1zm3 0h6l-.9 8H5.9L5 4zm2-3h2v1H7V1z"/>
+                </svg>
+              </button>
+
+              {/* fullscreen */}
+              <button
+                className={`icon-btn rlv-icon-btn${fullscreen ? " rlv-icon-btn-active" : ""}`}
+                title={fullscreen ? "전체화면 종료" : "전체화면"}
+                onClick={() => setFullscreen((v) => !v)}
+              >
+                {fullscreen ? (
+                  <svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor">
+                    <path d="M5.5 1v3.5H2v1.5h5V1H5.5zm5 0H9v5h5V4.5h-3.5V1zM2 10v1.5h3.5V15H7v-5H2zm7 4.5V15h1.5v-3.5H14V10H9v5z"/>
+                  </svg>
+                ) : (
+                  <svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor">
+                    <path d="M1 1h5v1.5H2.5V5H1V1zm9 0h5v4h-1.5V2.5H10V1zM1 11h1.5v2.5H5V15H1v-4zm13 2.5H11.5V15H15v-4h-1.5v2.5z"/>
+                  </svg>
+                )}
               </button>
             </>
           )}
-
-          <div className="rlv-toolbar-sep" />
-
-          {/* search */}
-          <div className="rlv-search-wrap">
-            <input
-              ref={searchRef}
-              className="rlv-search"
-              type="text"
-              placeholder="로그 검색…"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") jumpToMatch(e.shiftKey ? -1 : 1);
-              }}
-            />
-            {searchLower && (
-              <span className="rlv-match-count">
-                {matchCount > 0 ? `${matchIdx >= 0 ? matchIdx + 1 : 0}/${matchCount}` : "0"}
-              </span>
-            )}
-          </div>
-          <button className="icon-btn rlv-icon-btn" title="이전 결과 (Shift+Enter)" onClick={() => jumpToMatch(-1)}>
-            ↑
-          </button>
-          <button className="icon-btn rlv-icon-btn" title="다음 결과 (Enter)" onClick={() => jumpToMatch(1)}>
-            ↓
-          </button>
-
-          {/* refresh (restart stream) */}
-          <button
-            className="icon-btn rlv-icon-btn"
-            title="재시작"
-            disabled={!activePath.trim()}
-            onClick={() => void startStream()}
-          >
-            <svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor">
-              <path d="M13.65 2.35A8 8 0 1 0 15 8h-1.5a6.5 6.5 0 1 1-1.4-4.05l-1.6 1.6H15V1l-1.35 1.35z"/>
-            </svg>
-          </button>
-
-          {/* play/stop */}
-          {streaming ? (
-            <button className="icon-btn rlv-icon-btn" title="중지" onClick={() => void stopStream()}>
-              <svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor">
-                <rect x="3" y="3" width="10" height="10"/>
-              </svg>
-            </button>
-          ) : (
-            <button className="icon-btn rlv-icon-btn" title="스트림 시작" onClick={() => void startStream()}>
-              <svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor">
-                <path d="M4 2l10 6-10 6V2z"/>
-              </svg>
-            </button>
-          )}
-
-          {/* download */}
-          <button
-            className="icon-btn rlv-icon-btn"
-            title="로그 다운로드"
-            disabled={filteredLines.length === 0}
-            onClick={() => void downloadLog()}
-          >
-            <svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor">
-              <path d="M8 12l-4-4h2.5V3h3v5H12L8 12zm-5 2h10v1.5H3V14z"/>
-            </svg>
-          </button>
-
-          <div className="rlv-toolbar-sep" />
-
-          {/* level filter */}
-          <select
-            className="rlv-level-select"
-            value={levelFilter}
-            onChange={(e) => setLevelFilter(e.target.value as LogLevel)}
-            title="레벨 필터"
-          >
-            <option value="ALL">ALL</option>
-            <option value="DEBUG">DEBUG+</option>
-            <option value="INFO">INFO+</option>
-            <option value="WARN">WARN+</option>
-            <option value="ERROR">ERROR</option>
-          </select>
-
-          {/* timestamp toggle */}
-          <button
-            className={`icon-btn rlv-icon-btn${showTs ? " rlv-icon-btn-active" : ""}`}
-            title={showTs ? "타임스탬프 숨기기" : "타임스탬프 표시"}
-            onClick={() => setShowTs((v) => !v)}
-          >
-            <svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor">
-              <path d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1zm0 1.5a5.5 5.5 0 1 1 0 11A5.5 5.5 0 0 1 8 2.5zM7.25 5v3.31l2.22 2.22.97-.97L8.75 8V5h-1.5z"/>
-            </svg>
-          </button>
-
-          {/* auto-scroll toggle */}
-          <button
-            className={`icon-btn rlv-icon-btn${autoScroll ? " rlv-icon-btn-active" : ""}`}
-            title={autoScroll ? "자동 스크롤 OFF" : "자동 스크롤 ON"}
-            onClick={() => setAutoScroll((v) => !v)}
-          >
-            <svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor">
-              <path d="M8 11l-4-4h8l-4 4zM4 5h8v1.5H4V5z"/>
-            </svg>
-          </button>
-
-          <label className="rlv-word-wrap-toggle" title="체크 시 긴 줄을 줄바꿈, 해제 시 가로 스크롤">
-            <input
-              type="checkbox"
-              checked={wordWrap}
-              onChange={(e) => setWordWrap(e.target.checked)}
-            />
-            줄바꿈
-          </label>
-
-          {/* clear */}
-          <button
-            className="icon-btn rlv-icon-btn"
-            title="로그 지우기"
-            onClick={clearLines}
-          >
-            <svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor">
-              <path d="M2 4h1l1 9h8l1-9h1V3H2v1zm3 0h6l-.9 8H5.9L5 4zm2-3h2v1H7V1z"/>
-            </svg>
-          </button>
-
-          {/* fullscreen */}
-          <button
-            className={`icon-btn rlv-icon-btn${fullscreen ? " rlv-icon-btn-active" : ""}`}
-            title={fullscreen ? "전체화면 종료" : "전체화면"}
-            onClick={() => setFullscreen((v) => !v)}
-          >
-            {fullscreen ? (
-              <svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor">
-                <path d="M5.5 1v3.5H2v1.5h5V1H5.5zm5 0H9v5h5V4.5h-3.5V1zM2 10v1.5h3.5V15H7v-5H2zm7 4.5V15h1.5v-3.5H14V10H9v5z"/>
-              </svg>
-            ) : (
-              <svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor">
-                <path d="M1 1h5v1.5H2.5V5H1V1zm9 0h5v4h-1.5V2.5H10V1zM1 11h1.5v2.5H5V15H1v-4zm13 2.5H11.5V15H15v-4h-1.5v2.5z"/>
-              </svg>
-            )}
-          </button>
         </div>
 
         {/* log lines */}
         <div className={`rlv-lines${wordWrap ? " is-word-wrap" : " is-no-wrap"}`}>
-          {filteredLines.length === 0 ? (
-            <div className="rlv-empty">
-              {streaming
-                ? "로그 대기 중…"
-                : activePath
-                  ? "▶ 스트림을 시작하세요"
-                  : "로그 경로를 선택하거나 입력하세요"}
-            </div>
+          {mode === "tail" ? (
+            filteredLines.length === 0 ? (
+              <div className="rlv-empty">
+                {streaming
+                  ? "로그 대기 중…"
+                  : activePath
+                    ? "▶ 스트림을 시작하세요"
+                    : "로그 경로를 선택하거나 입력하세요"}
+              </div>
+            ) : (
+              <List
+                className="rlv-list"
+                listRef={listRef}
+                rowComponent={LogRow}
+                rowCount={filteredLines.length}
+                rowHeight={wordWrap ? dynamicRowHeight : ROW_HEIGHT}
+                rowProps={rowProps}
+                rowKey={(index, data) => data.rows[index]?.seq ?? index}
+                defaultHeight={DEFAULT_LIST_HEIGHT}
+                overscanCount={10}
+                style={{ position: "absolute", inset: 0, height: "100%", width: "100%", maxHeight: "none" }}
+                onScroll={(e) => {
+                  const el = e.currentTarget;
+                  const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+                  if (atBottom !== autoScroll) setAutoScroll(atBottom);
+                  setCtxMenu(null);
+                }}
+              />
+            )
           ) : (
-            <List
-              className="rlv-list"
-              listRef={listRef}
-              rowComponent={LogRow}
-              rowCount={filteredLines.length}
-              rowHeight={wordWrap ? dynamicRowHeight : ROW_HEIGHT}
-              rowProps={rowProps}
-              rowKey={(index, data) => data.rows[index]?.seq ?? index}
-              defaultHeight={DEFAULT_LIST_HEIGHT}
-              overscanCount={10}
-              style={{ position: "absolute", inset: 0, height: "100%", width: "100%", maxHeight: "none" }}
-              onScroll={(e) => {
-                const el = e.currentTarget;
-                const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
-                // Scrolling up pauses auto-scroll; returning to the bottom resumes it.
-                if (atBottom !== autoScroll) setAutoScroll(atBottom);
-                setCtxMenu(null);
-              }}
-            />
+            grepLines.length === 0 ? (
+              <div className="rlv-empty">
+                {grepRunning
+                  ? "검색 중…"
+                  : activePath
+                    ? "🔍 패턴을 입력하고 검색하세요"
+                    : "로그 경로를 선택하거나 입력하세요"}
+              </div>
+            ) : (
+              <List
+                className="rlv-list"
+                listRef={grepListRef}
+                rowComponent={GrepRow}
+                rowCount={grepLines.length}
+                rowHeight={ROW_HEIGHT}
+                rowProps={grepRowProps}
+                rowKey={(index, data) => data.rows[index]?.seq ?? index}
+                defaultHeight={DEFAULT_LIST_HEIGHT}
+                overscanCount={10}
+                style={{ position: "absolute", inset: 0, height: "100%", width: "100%", maxHeight: "none" }}
+                onScroll={() => setCtxMenu(null)}
+              />
+            )
           )}
         </div>
 
         {/* status bar */}
         {status && (
           <div className={`rlv-status${statusErr ? " rlv-status-err" : ""}`}>
-            {streaming && <span className="rlv-dot" />}
+            {isActive && <span className="rlv-dot" />}
             {status}
           </div>
         )}

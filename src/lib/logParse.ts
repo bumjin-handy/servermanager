@@ -102,6 +102,99 @@ export function tailCommand(path: string): string {
   return `tail -F ${shellQuote(path.trim())}`;
 }
 
+// ── Grep search ──────────────────────────────────────────────────────────────
+
+export interface GrepResultLine {
+  seq: number;
+  /** Remote file line number; null for "--" group separators. */
+  lineNum: number | null;
+  text: string;
+  raw: string;
+  /** true = grep match line, false = context line or separator. */
+  isMatch: boolean;
+  isSep: boolean;
+}
+
+/** Parse one raw line from `grep -n` (or `grep -n -C`) output. */
+export function parseGrepLine(raw: string, seq: number): GrepResultLine | null {
+  const text = stripAnsi(raw);
+  if (text === "") return null;
+  if (text === "--") {
+    return { seq, lineNum: null, text: "--", raw, isMatch: false, isSep: true };
+  }
+  // Match line:   "linenum:content"
+  const matchM = /^(\d+):(.*)$/.exec(text);
+  if (matchM) {
+    return { seq, lineNum: parseInt(matchM[1], 10), text: matchM[2], raw, isMatch: true, isSep: false };
+  }
+  // Context line: "linenum-content"
+  const ctxM = /^(\d+)-(.*)$/.exec(text);
+  if (ctxM) {
+    return { seq, lineNum: parseInt(ctxM[1], 10), text: ctxM[2], raw, isMatch: false, isSep: false };
+  }
+  // Fallback (e.g. grep error messages on stderr)
+  return { seq, lineNum: null, text, raw, isMatch: false, isSep: false };
+}
+
+/**
+ * Split `buffer + chunk` into grep result lines.
+ * Mirrors `parseLogChunk` but produces `GrepResultLine[]`.
+ */
+export function parseGrepChunk(
+  buffer: string,
+  chunk: string,
+  lastSeq: number,
+): { lines: GrepResultLine[]; rest: string; nextSeq: number } {
+  const parts = (buffer + chunk).split(/\r?\n/);
+  const rest = parts.pop() ?? "";
+  let seq = lastSeq;
+  const lines: GrepResultLine[] = [];
+  for (const raw of parts) {
+    const line = parseGrepLine(raw, seq + 1);
+    if (line) {
+      seq = line.seq;
+      lines.push(line);
+    }
+  }
+  return { lines, rest, nextSeq: seq };
+}
+
+/**
+ * Build a `grep -n -E` command for a remote file.
+ * `contextLines` = 0 → no context; > 0 → `-C contextLines`.
+ */
+export function grepCommand(path: string, pattern: string, contextLines: number): string {
+  const flags =
+    contextLines > 0
+      ? `-n --color=never -E -C ${contextLines}`
+      : `-n --color=never -E`;
+  return `grep ${flags} ${shellQuote(pattern)} ${shellQuote(path.trim())}`;
+}
+
+/** Split `text` highlighting every occurrence of a regex `pattern`. */
+export function splitByRegex(text: string, pattern: string): TextSegment[] {
+  if (!pattern) return [{ text, match: false }];
+  let re: RegExp;
+  try {
+    re = new RegExp(pattern, "gi");
+  } catch {
+    return [{ text, match: false }];
+  }
+  const out: TextSegment[] = [];
+  let pos = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    if (m.index > pos) out.push({ text: text.slice(pos, m.index), match: false });
+    out.push({ text: m[0], match: true });
+    pos = m.index + Math.max(m[0].length, 1);
+    if (m[0].length === 0) re.lastIndex++;
+  }
+  if (pos < text.length || out.length === 0) {
+    out.push({ text: text.slice(pos), match: false });
+  }
+  return out;
+}
+
 /** Keep a `width`×`height` menu opened at (x, y) inside the viewport. */
 export function clampMenuPosition(
   x: number,

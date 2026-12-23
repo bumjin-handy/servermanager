@@ -2621,6 +2621,102 @@ button {
   z-index: 200;
 }
 
+/* mode toggle (실시간 / 원격 검색) */
+.rlv-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.rlv-mode-toggle {
+  display: flex;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+.rlv-mode-btn {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  font-size: 11px;
+  padding: 3px 8px;
+  cursor: pointer;
+  transition: background 0.1s, color 0.1s;
+}
+.rlv-mode-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.rlv-mode-btn.is-active {
+  background: var(--accent);
+  color: #fff;
+}
+
+/* grep toolbar controls */
+.rlv-grep-pattern {
+  flex: 1;
+  min-width: 160px;
+  height: 24px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: var(--text);
+  padding: 0 8px;
+  font-size: 12px;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  outline: none;
+}
+.rlv-grep-pattern:focus {
+  border-color: var(--accent);
+}
+
+.rlv-grep-ctx-select {
+  height: 24px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: var(--text);
+  padding: 0 4px;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+/* grep result rows */
+.rlv-grep-linenum {
+  display: inline-block;
+  min-width: 48px;
+  color: #58a6ff;
+  font-size: 11px;
+  text-align: right;
+  padding-right: 8px;
+  user-select: none;
+  flex-shrink: 0;
+}
+
+.rlv-grep-match {
+  color: #e6edf3;
+}
+
+.rlv-grep-ctx {
+  color: #6e7681;
+}
+
+.rlv-grep-sep {
+  display: flex;
+  align-items: center;
+  padding: 0 8px;
+  color: #444;
+}
+
+.rlv-grep-sep-line {
+  display: block;
+  height: 1px;
+  width: 100%;
+  background: #2d333b;
+}
+
 @keyframes rlv-pulse {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.3; }
