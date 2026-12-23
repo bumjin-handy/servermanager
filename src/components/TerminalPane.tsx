@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
@@ -13,6 +13,11 @@ import {
 import { toast } from "../lib/toast";
 import type { Server, SshClosedEvent, SshOutputEvent } from "../types";
 
+export interface TerminalHandle {
+  /** 현재 xterm.js 버퍼의 스크롤백 포함 텍스트를 반환한다. */
+  captureScreen: () => string;
+}
+
 interface Props {
   server: Server;
   sessionId: string;
@@ -20,7 +25,10 @@ interface Props {
   onStatus?: (status: "connecting" | "ready" | "closed" | "error", detail?: string) => void;
 }
 
-export function TerminalPane({ server, sessionId, active, onStatus }: Props) {
+export const TerminalPane = forwardRef<TerminalHandle, Props>(function TerminalPane(
+  { server, sessionId, active, onStatus },
+  ref,
+) {
   const serverId = server.id;
   const serverRef = useRef(server);
   serverRef.current = server;
@@ -33,6 +41,20 @@ export function TerminalPane({ server, sessionId, active, onStatus }: Props) {
   const [inputBlocked, setInputBlocked] = useState(false);
   const disconnectedRef = useRef(false);
   const startRef = useRef<(() => Promise<void>) | null>(null);
+
+  useImperativeHandle(ref, () => ({
+    captureScreen: () => {
+      const term = termRef.current;
+      if (!term) return "";
+      const lines: string[] = [];
+      const buf = term.buffer.active;
+      for (let i = 0; i < buf.length; i++) {
+        lines.push(buf.getLine(i)?.translateToString(true) ?? "");
+      }
+      // 맨 앞/뒤 빈 줄 제거
+      return lines.join("\n").replace(/^\n+|\n+$/g, "");
+    },
+  }));
 
   useEffect(() => {
     if (!hostRef.current) return;
@@ -204,7 +226,7 @@ export function TerminalPane({ server, sessionId, active, onStatus }: Props) {
       )}
     </div>
   );
-}
+});
 
 export function writeToSession(sessionId: string, text: string, sendEnter = false) {
   const payload = sendEnter ? `${text}\n` : text;

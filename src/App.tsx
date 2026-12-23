@@ -33,7 +33,7 @@ import {
 } from "./lib/serverList";
 import { SessionStatusDot, StatusDot } from "./components/StatusDot";
 import { useSessionStatusVersion } from "./hooks/useSessionStatusVersion";
-import { TerminalPane, sendCtrlC, writeToSession } from "./components/TerminalPane";
+import { TerminalPane, type TerminalHandle, sendCtrlC, writeToSession } from "./components/TerminalPane";
 import { joinLocal, toNativeLocalPath } from "./components/fileManagerShared";
 import type { AuthType, ChatMessage, Server, WorkspacePane } from "./types";
 import { openPath } from "@tauri-apps/plugin-opener";
@@ -695,6 +695,17 @@ function App() {
     const visiblePanes = workspace.panes.filter((p) => p.kind !== "files");
     if (workspace.overlay === "files") filesMountedRef.current.add(server.id);
     const filesMounted = filesMountedRef.current.has(server.id);
+
+    // 터미널 화면 캡처 → Claude CLI 분석
+    const termHandles = new Map<string, TerminalHandle | null>();
+    const captureScreenToCli = (paneId: string) => {
+      const handle = termHandles.get(paneId);
+      if (!handle) return;
+      const screen = handle.captureScreen();
+      if (!screen.trim()) return;
+      pendingAiLogRef.current = screen;
+      patchWorkspace(server.id, (ws) => ({ ...ws, overlay: "ai" }));
+    };
     return (
       <div
         key={server.id}
@@ -748,6 +759,16 @@ function App() {
                         {pane.kind === "terminal" && (
                           <SnippetMenu serverId={server.id} onRun={onRunCommand} />
                         )}
+                        {pane.kind === "terminal" && (
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            title="화면 캡처 → Claude CLI로 분석"
+                            onClick={() => captureScreenToCli(pane.id)}
+                          >
+                            🖥
+                          </button>
+                        )}
                         <button
                           className="icon-btn"
                           type="button"
@@ -761,6 +782,7 @@ function App() {
                       </div>
                       {pane.kind === "terminal" && pane.sessionId && (
                         <TerminalPane
+                          ref={(handle) => { termHandles.set(pane.id, handle); }}
                           server={server}
                           sessionId={pane.sessionId}
                           active={

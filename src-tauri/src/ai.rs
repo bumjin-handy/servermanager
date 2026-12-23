@@ -41,22 +41,22 @@ struct StreamDelta {
 
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
-struct AiChatChunkEvent {
-    request_id: String,
-    delta: String,
+pub struct AiChatChunkEvent {
+    pub request_id: String,
+    pub delta: String,
 }
 
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
-struct AiChatDoneEvent {
-    request_id: String,
+pub struct AiChatDoneEvent {
+    pub request_id: String,
 }
 
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
-struct AiChatErrorEvent {
-    request_id: String,
-    message: String,
+pub struct AiChatErrorEvent {
+    pub request_id: String,
+    pub message: String,
 }
 
 pub async fn chat_stream(

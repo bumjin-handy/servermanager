@@ -74,6 +74,7 @@ export function AiChatPanel({
   const [attachments, setAttachments] = useState<AiAttachment[]>([]);
   const [streaming, setStreaming] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [useClaudeCli, setUseClaudeCli] = useState(false);
   const [logPath, setLogPath] = useState(server.logCollectPaths[0] ?? "");
   const [logLines, setLogLines] = useState("200");
   const [filePath, setFilePath] = useState("");
@@ -213,6 +214,47 @@ export function AiChatPanel({
     }
   };
 
+  /** 첨부 콘텐츠를 즉시 Claude CLI로 전달 (프롬프트는 버튼 라벨로 고정) */
+  const sendToCli = async (prompt: string) => {
+    if (streaming || attachments.length === 0) return;
+    const content = formatAttachments(attachments);
+    const userMessage: ChatMessage = { role: "user", content: `[Claude CLI] ${prompt}\n\n${content}` };
+    const nextMessages = [...messages, userMessage];
+    onMessagesChange([...nextMessages, { role: "assistant", content: "" }]);
+    setAttachments([]);
+    setStreaming(true);
+    setError(null);
+
+    const requestId = uuid();
+    requestIdRef.current = requestId;
+    unsubsRef.current.forEach((u) => void u());
+    unsubsRef.current = [];
+
+    const finish = () => { setStreaming(false); requestIdRef.current = null; cleanupListeners(); };
+    const onChunk = await listen<AiChatChunkEvent>("ai-chat-chunk", (ev) => {
+      if (ev.payload.requestId !== requestId) return;
+      appendAssistantDelta(ev.payload.delta);
+    });
+    const onDone = await listen<AiChatDoneEvent>("ai-chat-done", (ev) => {
+      if (ev.payload.requestId !== requestId) return;
+      finish();
+    });
+    const onErr = await listen<AiChatErrorEvent>("ai-chat-error", (ev) => {
+      if (ev.payload.requestId !== requestId) return;
+      setError(ev.payload.message);
+      finish();
+    });
+    unsubsRef.current = [onChunk, onDone, onErr];
+
+    try {
+      await api.claudeCliSend(requestId, prompt, content);
+    } catch (e) {
+      setError(String(e));
+      finish();
+      onMessagesChange(nextMessages);
+    }
+  };
+
   const sendMessage = async () => {
     const text = input.trim();
     if (!text || streaming) return;
@@ -263,10 +305,16 @@ export function AiChatPanel({
     unsubsRef.current = [onChunk, onDone, onErr];
 
     try {
-      await runWithAiApiKey(
-        () => api.aiChatStream(requestId, apiMessages),
-        "AI API 키",
-      );
+      if (useClaudeCli) {
+        // Claude CLI 모드: 프롬프트 텍스트와 첨부 콘텐츠를 로컬 claude로 전달
+        const cliContent = formatAttachments(attachments);
+        await api.claudeCliSend(requestId, text, cliContent);
+      } else {
+        await runWithAiApiKey(
+          () => api.aiChatStream(requestId, apiMessages),
+          "AI API 키",
+        );
+      }
     } catch (e) {
       setError(String(e));
       finish();
@@ -294,6 +342,14 @@ export function AiChatPanel({
           {server.username}@{server.host}:{server.port}
         </span>
         <div className="aichat-header-actions">
+          <button
+            type="button"
+            className={`btn aichat-btn aichat-cli-toggle${useClaudeCli ? " is-active" : ""}`}
+            title={useClaudeCli ? "로컬 Claude CLI 모드 (클릭해서 API 모드로 전환)" : "API 모드 (클릭해서 로컬 Claude CLI 모드로 전환)"}
+            onClick={() => setUseClaudeCli((v) => !v)}
+          >
+            {useClaudeCli ? "🖥 CLI" : "☁ API"}
+          </button>
           <button type="button" className="btn aichat-btn" onClick={onClose}>
             ×
           </button>
@@ -301,7 +357,9 @@ export function AiChatPanel({
       </div>
 
       <div className="aichat-notice">
-        첨부한 파일·로그와 입력 내용은 AI API 서버로 전송됩니다. API 키는 앱 실행 중 메모리에만 보관됩니다.
+        {useClaudeCli
+          ? "🖥 로컬 Claude CLI 모드 — 콘텐츠는 로컬 PC에서만 처리되며 외부로 전송되지 않습니다."
+          : "첨부한 파일·로그와 입력 내용은 AI API 서버로 전송됩니다. API 키는 앱 실행 중 메모리에만 보관됩니다."}
       </div>
 
       <div className="aichat-messages">
@@ -430,6 +488,18 @@ export function AiChatPanel({
               {p}
             </button>
           ))}
+          {/* Claude CLI 빠른 분석 버튼 */}
+          {attachments.length > 0 && (
+            <button
+              type="button"
+              className="aichat-prompt-chip aichat-cli-chip"
+              disabled={streaming}
+              title="로컬 claude CLI로 즉시 분석 (외부 전송 없음)"
+              onClick={() => void sendToCli("이 로그를 분석해줘")}
+            >
+              🖥 Claude CLI로 분석
+            </button>
+          )}
         </div>
       )}
 

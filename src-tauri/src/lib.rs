@@ -1,4 +1,5 @@
 mod ai;
+mod claude_cli;
 mod credential_vault;
 mod fs_plan;
 mod local_fs;
@@ -47,6 +48,22 @@ fn app_data_dir(app: &AppHandle) -> Result<PathBuf, String> {
     app.path()
         .app_data_dir()
         .map_err(|e| format!("앱 데이터 경로 오류: {e}"))
+}
+
+/// 로컬 claude CLI로 콘텐츠(화면/로그)를 분석한다.
+/// 결과는 ai-chat-chunk / ai-chat-done / ai-chat-error 이벤트로 스트리밍된다.
+#[tauri::command]
+async fn claude_cli_send(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    request_id: String,
+    prompt: String,
+    content: String,
+) -> Result<(), String> {
+    let cancel = state.ai_cancels.register(&request_id);
+    let result = claude_cli::send(app, request_id.clone(), prompt, content, cancel).await;
+    state.ai_cancels.finish(&request_id);
+    result
 }
 
 /// TCP 연결 가능 여부를 3초 타임아웃으로 확인합니다.
@@ -1037,6 +1054,7 @@ pub fn run() {
             set_approval_ini_docs_path,
             read_local_file_base64,
             tcp_check,
+            claude_cli_send,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

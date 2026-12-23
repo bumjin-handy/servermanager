@@ -3389,6 +3389,27 @@ button {
   color: #fff;
 }
 
+.aichat-cli-toggle {
+  font-size: 11px;
+  letter-spacing: 0.03em;
+}
+.aichat-cli-toggle.is-active {
+  background: #1a3a1a;
+  color: #56d364;
+  border-color: #2ea043;
+}
+
+.aichat-cli-chip {
+  background: rgba(86, 211, 100, 0.08);
+  border-color: #2ea043;
+  color: #56d364;
+}
+.aichat-cli-chip:hover {
+  background: #2ea043;
+  color: #fff;
+  border-color: #2ea043;
+}
+
 .aichat-status-err {
   color: #ffb4b0;
 }

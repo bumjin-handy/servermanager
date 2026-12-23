@@ -77,6 +77,8 @@ export const api = {
     invoke<void>("set_approval_ini_docs_path", { path }),
   readLocalFileBase64: (path: string) => invoke<string>("read_local_file_base64", { path }),
   tcpCheck: (host: string, port: number) => invoke<boolean>("tcp_check", { host, port }),
+  claudeCliSend: (requestId: string, prompt: string, content: string) =>
+    invoke<void>("claude_cli_send", { requestId, prompt, content }),
   suggestEnvPath: (serverName: string, host?: string) =>
     invoke<string>("suggest_env_path", { serverName, host: host ?? null }),
   testEnvFile: (path: string) => invoke<string>("test_env_file", { path }),
