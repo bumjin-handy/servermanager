@@ -49,6 +49,30 @@ fn app_data_dir(app: &AppHandle) -> Result<PathBuf, String> {
         .map_err(|e| format!("앱 데이터 경로 오류: {e}"))
 }
 
+/// TCP 연결 가능 여부를 3초 타임아웃으로 확인합니다.
+#[tauri::command]
+async fn tcp_check(host: String, port: u16) -> Result<bool, String> {
+    use std::net::ToSocketAddrs;
+    use std::time::Duration;
+    use tokio::net::TcpStream;
+    use tokio::time::timeout;
+
+    let addr_str = format!("{}:{}", host, port);
+    let addrs = addr_str
+        .to_socket_addrs()
+        .map_err(|e| e.to_string())?
+        .collect::<Vec<_>>();
+    for addr in addrs {
+        if timeout(Duration::from_secs(3), TcpStream::connect(addr))
+            .await
+            .is_ok_and(|r| r.is_ok())
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 #[tauri::command]
 fn list_servers(state: State<'_, AppState>) -> Result<Vec<Server>, String> {
     let store = state.store.lock().map_err(|e| e.to_string())?;
@@ -1012,6 +1036,7 @@ pub fn run() {
             get_approval_ini_docs_path,
             set_approval_ini_docs_path,
             read_local_file_base64,
+            tcp_check,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

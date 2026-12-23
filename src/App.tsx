@@ -3,6 +3,7 @@ import { Group, Panel, Separator } from "react-resizable-panels";
 import { v4 as uuid } from "uuid";
 import { api, runWithSessionSecret, registerPromptHandler, registerAiPromptHandler } from "./api";
 import { FavoritesPanel, type FavoriteRunTarget } from "./components/FavoritesPanel";
+import { SnippetMenu } from "./components/SnippetMenu";
 import { SecretPromptModal } from "./components/SecretPromptModal";
 import { FilesPane } from "./components/FilesPane";
 import {
@@ -21,6 +22,7 @@ import { SqlBindPanel } from "./components/SqlBindPanel";
 import { ApprovalToolPanel } from "./components/ApprovalToolPanel";
 import { ApprovalIniDocsPanel } from "./components/ApprovalIniDocsPanel";
 import { sessionRegistry } from "./lib/sessionRegistry";
+import { useServerHealthCheck } from "./hooks/useServerHealthCheck";
 import { aggregateServerStatus } from "./lib/sessionStatus";
 import { nextTerminalNumber } from "./lib/terminalKeys";
 import {
@@ -115,8 +117,11 @@ function App() {
   const [sqlBindInitialLog, setSqlBindInitialLog] = useState<string | null>(null);
   const [showApprovalTool, setShowApprovalTool] = useState(false);
   const [showApprovalIniDocs, setShowApprovalIniDocs] = useState(false);
-  const [toolMenuOpen, setToolMenuOpen] = useState(false);
+  const [exploreMenuOpen, setExploreMenuOpen] = useState(false);
+  const [analyzeMenuOpen, setAnalyzeMenuOpen] = useState(false);
+  const [bizMenuOpen, setBizMenuOpen] = useState(false);
   const [logMenuOpen, setLogMenuOpen] = useState(false);
+  const [serverMenuOpen, setServerMenuOpen] = useState(false);
   const [settingsMenuOpen, setSettingsMenuOpen] = useState(false);
   const [bootError, setBootError] = useState<string | null>(null);
 
@@ -157,11 +162,18 @@ function App() {
 
   const ws = selectedId ? workspaces[selectedId] : undefined;
   useSessionStatusVersion();
-  const serverStatus = (serverId: string) =>
-    aggregateServerStatus(
+  const serverHealthMap = useServerHealthCheck(servers);
+  const serverStatus = (serverId: string) => {
+    const sessionStatus = aggregateServerStatus(
       (workspaces[serverId]?.panes ?? []).flatMap((p) => (p.sessionId ? [p.sessionId] : [])),
       (id) => sessionRegistry.getStatus(id),
     );
+    if (sessionStatus !== null) return sessionStatus;
+    // 활성 세션 없을 때 TCP 체크 결과로 접근 불가 여부를 표시
+    const health = serverHealthMap.get(serverId);
+    if (health === "down") return "error";
+    return null;
+  };
   const panes = ws?.panes ?? [];
   const activePaneId = ws?.activePaneId ?? null;
   const overlay = ws?.overlay ?? null;
@@ -733,6 +745,9 @@ function App() {
                           <SessionStatusDot sessionId={pane.sessionId} />
                         )}
                         <span className="title">{pane.title}</span>
+                        {pane.kind === "terminal" && (
+                          <SnippetMenu serverId={server.id} onRun={onRunCommand} />
+                        )}
                         <button
                           className="icon-btn"
                           type="button"
@@ -966,6 +981,7 @@ function App() {
                   {selected.username}@{selected.host}:{selected.port}
                 </span>
               </h2>
+              {/* 가장 자주 쓰는 1차 액션 */}
               <button
                 className="btn"
                 type="button"
@@ -974,52 +990,34 @@ function App() {
               >
                 새 터미널
               </button>
+
+              {/* ── 탐색: 파일·Config 관련 ── */}
               <ToolbarMenu
-                label="Tool ▾"
-                buttonClassName={`btn${fileManagerOpen || showApprovalTool || showApprovalIniDocs || showSqlBind || toolMenuOpen ? " primary" : ""}`}
-                open={toolMenuOpen}
+                label="탐색 ▾"
+                buttonClassName={`btn${fileManagerOpen || configOpen || exploreMenuOpen ? " primary" : ""}`}
+                open={exploreMenuOpen}
                 onOpenChange={(open) => {
-                  setToolMenuOpen(open);
-                  if (open) setSettingsMenuOpen(false);
+                  setExploreMenuOpen(open);
+                  if (open) { setLogMenuOpen(false); setAnalyzeMenuOpen(false); setBizMenuOpen(false); setServerMenuOpen(false); setSettingsMenuOpen(false); }
                 }}
                 items={[
-                  { key: "localExplorer", label: "로컬 탐색기", onSelect: () => void openLocalExplorer() },
                   {
                     key: "files",
                     label: fileManagerOpen ? "파일 관리자 닫기" : "파일 관리자",
                     title: withShortcut("파일 관리자", SHORTCUT_LABEL.files),
                     onSelect: toggleFileManager,
                   },
+                  { key: "localExplorer", label: "로컬 탐색기", onSelect: () => void openLocalExplorer() },
                   {
-                    key: "sqlBind",
-                    label: "SQL Bind",
-                    onSelect: () => {
-                      setSqlBindInitialLog(null);
-                      setShowSqlBind(true);
-                    },
+                    key: "config",
+                    label: configOpen ? "Config 닫기" : "Config 편집기",
+                    onSelect: () => patchSelected((current) => toggleOverlay(current, "config")),
                   },
-                  { key: "approvalTool", label: "결재Tool", onSelect: () => setShowApprovalTool(true) },
-                  { key: "approvalIni", label: "결재INI설명", onSelect: () => setShowApprovalIniDocs(true) },
+                  { key: "favorites", label: "즐겨찾기 패널", onSelect: addFavoritesPane },
                 ]}
               />
-              <button
-                className={`btn${configOpen ? " primary" : ""}`}
-                type="button"
-                onClick={() =>
-                  patchSelected((current) => toggleOverlay(current, "config"))
-                }
-              >
-                {configOpen ? "Config 닫기" : "Config"}
-              </button>
-              <button
-                className={`btn${aiChatOpen ? " primary" : ""}`}
-                type="button"
-                onClick={() =>
-                  patchSelected((current) => toggleOverlay(current, "ai"))
-                }
-              >
-                {aiChatOpen ? "AI 닫기" : "AI"}
-              </button>
+
+              {/* ── 로그: 수집·뷰어 ── */}
               <ToolbarMenu
                 wrapperClassName="toolbar-menu toolbar-log-menu"
                 label={`로그${logCollecting ? " ●" : ""} ▾`}
@@ -1027,49 +1025,87 @@ function App() {
                 open={logMenuOpen}
                 onOpenChange={(open) => {
                   setLogMenuOpen(open);
-                  if (open) setSettingsMenuOpen(false);
+                  if (open) { setExploreMenuOpen(false); setAnalyzeMenuOpen(false); setBizMenuOpen(false); setServerMenuOpen(false); setSettingsMenuOpen(false); }
                 }}
                 items={[
-                  {
-                    key: "logCollect",
-                    label: `로그수집${logCollecting ? " ●" : ""}`,
-                    onSelect: () => patchSelected((current) => openOverlay(current, "logCollect")),
-                  },
                   {
                     key: "logViewer",
                     label: logViewerOpen ? "로그 뷰어 닫기" : "로그 뷰어",
                     title: withShortcut("로그 뷰어", SHORTCUT_LABEL.logViewer),
                     onSelect: () => patchSelected((current) => toggleOverlay(current, "logViewer")),
                   },
+                  {
+                    key: "logCollect",
+                    label: `로그수집${logCollecting ? " ●" : ""}`,
+                    onSelect: () => patchSelected((current) => openOverlay(current, "logCollect")),
+                  },
                 ]}
               />
+
+              {/* ── 분석: AI·SQL ── */}
+              <ToolbarMenu
+                label="분석 ▾"
+                buttonClassName={`btn${aiChatOpen || showSqlBind || analyzeMenuOpen ? " primary" : ""}`}
+                open={analyzeMenuOpen}
+                onOpenChange={(open) => {
+                  setAnalyzeMenuOpen(open);
+                  if (open) { setExploreMenuOpen(false); setLogMenuOpen(false); setBizMenuOpen(false); setServerMenuOpen(false); setSettingsMenuOpen(false); }
+                }}
+                items={[
+                  {
+                    key: "ai",
+                    label: aiChatOpen ? "AI 채팅 닫기" : "AI 채팅",
+                    onSelect: () => patchSelected((current) => toggleOverlay(current, "ai")),
+                  },
+                  {
+                    key: "sqlBind",
+                    label: "SQL Bind",
+                    onSelect: () => { setSqlBindInitialLog(null); setShowSqlBind(true); },
+                  },
+                ]}
+              />
+
+              {/* ── 업무: 결재 도구 ── */}
+              <ToolbarMenu
+                label="업무 ▾"
+                buttonClassName={`btn${showApprovalTool || showApprovalIniDocs || bizMenuOpen ? " primary" : ""}`}
+                open={bizMenuOpen}
+                onOpenChange={(open) => {
+                  setBizMenuOpen(open);
+                  if (open) { setExploreMenuOpen(false); setLogMenuOpen(false); setAnalyzeMenuOpen(false); setServerMenuOpen(false); setSettingsMenuOpen(false); }
+                }}
+                items={[
+                  { key: "approvalTool", label: "결재Tool", onSelect: () => setShowApprovalTool(true) },
+                  { key: "approvalIni", label: "결재INI설명", onSelect: () => setShowApprovalIniDocs(true) },
+                ]}
+              />
+
+              {/* ── 서버: 편집·삭제 ── */}
+              <ToolbarMenu
+                label="서버 ▾"
+                buttonClassName={`btn${serverMenuOpen ? " primary" : ""}`}
+                open={serverMenuOpen}
+                onOpenChange={(open) => {
+                  setServerMenuOpen(open);
+                  if (open) { setExploreMenuOpen(false); setLogMenuOpen(false); setAnalyzeMenuOpen(false); setBizMenuOpen(false); setSettingsMenuOpen(false); }
+                }}
+                items={[
+                  { key: "editServer", label: "서버 편집", onSelect: () => openEditServer(selected) },
+                  { key: "deleteServer", label: "서버 삭제", danger: true, onSelect: () => void deleteSelectedServer() },
+                ]}
+              />
+
+              {/* ── 설정 ── */}
               <ToolbarMenu
                 label="설정 ▾"
                 buttonClassName={`btn${settingsMenuOpen || showSettings || showLinkedPrograms ? " primary" : ""}`}
                 open={settingsMenuOpen}
                 onOpenChange={(open) => {
                   setSettingsMenuOpen(open);
-                  if (open) {
-                    setToolMenuOpen(false);
-                    setLogMenuOpen(false);
-                  }
+                  if (open) { setExploreMenuOpen(false); setLogMenuOpen(false); setAnalyzeMenuOpen(false); setBizMenuOpen(false); setServerMenuOpen(false); }
                 }}
                 items={settingsMenuItems}
               />
-              <button className="btn" type="button" onClick={addFavoritesPane}>
-                즐겨찾기
-              </button>
-              <button className="btn" type="button" onClick={() => openEditServer(selected)}>
-                서버 편집
-              </button>
-              <button
-                className="btn danger"
-                type="button"
-                style={{ marginLeft: "auto" }}
-                onClick={() => void deleteSelectedServer()}
-              >
-                서버 삭제
-              </button>
             </div>
             <div className="main-body">
               {Object.entries(workspaces).map(([serverId, workspace]) => {

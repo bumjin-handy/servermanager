@@ -338,6 +338,13 @@ button {
   background: var(--accent-dim);
 }
 
+.toolbar-menu-item.danger {
+  color: var(--danger);
+}
+.toolbar-menu-item.danger:hover {
+  background: rgba(248, 81, 73, 0.15);
+}
+
 .btn {
   height: 30px;
   padding: 0 12px;
@@ -464,6 +471,54 @@ button {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* ── SnippetMenu ─────────────────────────────────────────────────────── */
+.snippet-menu-wrap {
+  position: relative;
+}
+
+.snippet-menu-btn {
+  font-size: 12px;
+  opacity: 0.6;
+  transition: opacity 0.1s;
+}
+.snippet-menu-btn:hover,
+.snippet-menu-btn.is-active {
+  opacity: 1;
+}
+
+.snippet-menu-dropdown {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  min-width: 260px;
+  max-width: 400px;
+  max-height: 320px;
+  overflow-y: auto;
+  z-index: 150;
+}
+
+.snippet-menu-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.snippet-label {
+  font-weight: 500;
+  font-size: 12px;
+}
+
+.snippet-value {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
 }
 
 .pane-body {

@@ -4,6 +4,7 @@ export interface ToolbarMenuItem {
   key: string;
   label: ReactNode;
   title?: string;
+  danger?: boolean;
   onSelect: () => void;
 }
 
@@ -112,7 +113,7 @@ export function ToolbarMenu({
                   itemRefs.current[i] = el;
                 }}
                 type="button"
-                className="toolbar-menu-item"
+                className={`toolbar-menu-item${item.danger ? " danger" : ""}`}
                 role="menuitem"
                 tabIndex={i === active ? 0 : -1}
                 title={item.title}
