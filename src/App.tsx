@@ -100,6 +100,8 @@ function App() {
   const [servers, setServers] = useState<Server[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [workspaces, setWorkspaces] = useState<Record<string, ServerWorkspace>>({});
+  /** 로그 뷰어 → AI 채팅으로 전달할 선택된 로그 텍스트. AiChatPanel 마운트 시 한 번 소비. */
+  const pendingAiLogRef = useRef<string | null>(null);
   /** Servers whose FilesPane was opened once; it stays mounted (hidden) so SFTP and folders persist. */
   const filesMountedRef = useRef<Set<string>>(new Set());
   /** When a click first created each server's workspace; lets a double-click skip its extra terminal. */
@@ -808,6 +810,11 @@ function App() {
                 }));
               }}
               onSendToSqlBind={openSqlBindWithLog}
+              onSendToAi={(text) => {
+                if (!visible) return;
+                pendingAiLogRef.current = text;
+                patchWorkspace(server.id, (ws) => ({ ...ws, overlay: "ai" }));
+              }}
             />
           </div>
         )}
@@ -843,6 +850,8 @@ function App() {
                   overlay: closeOverlay(current.overlay, "ai"),
                 }));
               }}
+              initialLogText={pendingAiLogRef.current ?? undefined}
+              onClearInitialLog={() => { pendingAiLogRef.current = null; }}
             />
           </div>
         )}

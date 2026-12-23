@@ -47,6 +47,7 @@ interface Props {
   server: Server;
   onClose: () => void;
   onSendToSqlBind?: (text: string) => void;
+  onSendToAi?: (text: string) => void;
 }
 
 // ---------------------------------------------------------------------------
@@ -232,7 +233,7 @@ function GrepRow({
 // ---------------------------------------------------------------------------
 // Component
 // ---------------------------------------------------------------------------
-export function RemoteLogViewer({ server, onClose, onSendToSqlBind }: Props) {
+export function RemoteLogViewer({ server, onClose, onSendToSqlBind, onSendToAi }: Props) {
   // ── view mode ────────────────────────────────────────────────────────────
   const [mode, setMode] = useState<ViewMode>("tail");
 
@@ -521,6 +522,11 @@ export function RemoteLogViewer({ server, onClose, onSendToSqlBind }: Props) {
     toast.info(`선택한 ${selectedLines.length}줄을 클립보드에 복사하고 SQL Bind 로 보냈습니다.`);
   };
 
+  const sendSelectedToAi = () => {
+    if (selectedLines.length === 0 || !onSendToAi) return;
+    onSendToAi(selectedLines.map(lineContent).join("\n"));
+  };
+
   const onLineContextMenu = (e: MouseEvent, line: LogLine) => {
     if (!selectionMode) return;
     e.preventDefault();
@@ -732,6 +738,16 @@ export function RemoteLogViewer({ server, onClose, onSendToSqlBind }: Props) {
                   >
                     저장
                   </button>
+                  {onSendToAi && (
+                    <button
+                      className="rlv-select-action rlv-select-action-ai"
+                      title="선택한 로그를 AI 채팅으로 분석"
+                      disabled={selectedLines.length === 0}
+                      onClick={sendSelectedToAi}
+                    >
+                      AI 분석
+                    </button>
+                  )}
                 </>
               )}
 
@@ -914,6 +930,16 @@ export function RemoteLogViewer({ server, onClose, onSendToSqlBind }: Props) {
                   >
                     저장
                   </button>
+                  {onSendToAi && (
+                    <button
+                      className="rlv-select-action rlv-select-action-ai"
+                      title="선택한 결과를 AI 채팅으로 분석"
+                      disabled={selectedLines.length === 0}
+                      onClick={sendSelectedToAi}
+                    >
+                      AI 분석
+                    </button>
+                  )}
                 </>
               )}
 
@@ -1088,6 +1114,15 @@ export function RemoteLogViewer({ server, onClose, onSendToSqlBind }: Props) {
               onClick={() => runCtxAction(sendSelectedToSqlBind)}
             >
               SQL Bind
+            </button>
+          )}
+          {onSendToAi && (
+            <button
+              type="button"
+              className="context-menu-item"
+              onClick={() => runCtxAction(sendSelectedToAi)}
+            >
+              AI 분석
             </button>
           )}
         </div>

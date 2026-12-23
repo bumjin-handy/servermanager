@@ -17,7 +17,18 @@ interface Props {
   messages: ChatMessage[];
   onMessagesChange: (messages: ChatMessage[]) => void;
   onClose: () => void;
+  /** 로그 뷰어에서 선택한 텍스트를 첨부로 자동 로드. */
+  initialLogText?: string;
+  /** initialLogText 소비 후 부모가 ref를 초기화할 수 있도록. */
+  onClearInitialLog?: () => void;
 }
+
+const LOG_ANALYSIS_PROMPTS = [
+  "이 로그를 분석해줘",
+  "Exception을 유형별로 분류해줘",
+  "오류 원인을 추론해줘",
+  "주목해야 할 패턴을 찾아줘",
+];
 
 function buildSystemPrompt(server: Server): string {
   const env = server.envFilePath.trim() || "(none)";
@@ -51,7 +62,14 @@ function formatAttachments(attachments: AiAttachment[]): string {
     .join("\n\n");
 }
 
-export function AiChatPanel({ server, messages, onMessagesChange, onClose }: Props) {
+export function AiChatPanel({
+  server,
+  messages,
+  onMessagesChange,
+  onClose,
+  initialLogText,
+  onClearInitialLog,
+}: Props) {
   const [input, setInput] = useState("");
   const [attachments, setAttachments] = useState<AiAttachment[]>([]);
   const [streaming, setStreaming] = useState(false);
@@ -66,6 +84,22 @@ export function AiChatPanel({ server, messages, onMessagesChange, onClose }: Pro
   const unsubsRef = useRef<UnlistenFn[]>([]);
 
   messagesRef.current = messages;
+
+  // 로그 뷰어에서 전달된 초기 텍스트를 첫 렌더 때 한 번만 소비
+  useEffect(() => {
+    if (!initialLogText) return;
+    setAttachments([{
+      kind: "log",
+      path: "(로그 뷰어 선택)",
+      label: "선택된 로그",
+      content: initialLogText,
+    }]);
+    setInput("이 로그를 분석해줘");
+    onClearInitialLog?.();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const hasLogAttachment = attachments.some((a) => a.kind === "log");
 
   const scrollToBottom = useCallback(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -383,6 +417,21 @@ export function AiChatPanel({ server, messages, onMessagesChange, onClose }: Pro
           </button>
         )}
       </form>
+
+      {hasLogAttachment && (
+        <div className="aichat-prompt-chips">
+          {LOG_ANALYSIS_PROMPTS.map((p) => (
+            <button
+              key={p}
+              type="button"
+              className="aichat-prompt-chip"
+              onClick={() => setInput(p)}
+            >
+              {p}
+            </button>
+          ))}
+        </div>
+      )}
 
       {error && <div className="aichat-status aichat-status-err">{error}</div>}
     </div>
