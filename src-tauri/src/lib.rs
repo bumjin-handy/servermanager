@@ -59,9 +59,10 @@ async fn claude_cli_send(
     request_id: String,
     prompt: String,
     content: String,
+    work_dir: Option<String>,
 ) -> Result<(), String> {
     let cancel = state.ai_cancels.register(&request_id);
-    let result = claude_cli::send(app, request_id.clone(), prompt, content, cancel).await;
+    let result = claude_cli::send(app, request_id.clone(), prompt, content, work_dir, cancel).await;
     state.ai_cancels.finish(&request_id);
     result
 }

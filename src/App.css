@@ -3389,6 +3389,57 @@ button {
   color: #fff;
 }
 
+/* 로그 뷰어 메인 툴바 — 선택 없이 바로 Claude CLI로 보내는 버튼 */
+.rlv-cli-btn {
+  padding: 2px 8px;
+  font-size: 11px;
+  border-radius: 4px;
+  border: 1px solid #2ea043;
+  background: rgba(86, 211, 100, 0.08);
+  color: #56d364;
+  cursor: pointer;
+  white-space: nowrap;
+  margin-left: 4px;
+}
+.rlv-cli-btn:hover:not(:disabled) {
+  background: #2ea043;
+  color: #fff;
+}
+.rlv-cli-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* CLI 모드 — 프로젝트 경로 입력 행 */
+.aichat-cli-workdir-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  background: rgba(86, 211, 100, 0.05);
+  border-bottom: 1px solid rgba(86, 211, 100, 0.15);
+}
+.aichat-cli-workdir-label {
+  font-size: 11px;
+  color: #56d364;
+  white-space: nowrap;
+  cursor: help;
+}
+.aichat-cli-workdir-input {
+  flex: 1;
+  font-size: 11px;
+  font-family: monospace;
+  padding: 2px 6px;
+  background: #0d1117;
+  border: 1px solid #30363d;
+  border-radius: 4px;
+  color: #e6edf3;
+  outline: none;
+}
+.aichat-cli-workdir-input:focus {
+  border-color: #2ea043;
+}
+
 .aichat-cli-toggle {
   font-size: 11px;
   letter-spacing: 0.03em;

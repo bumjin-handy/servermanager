@@ -48,6 +48,8 @@ interface Props {
   onClose: () => void;
   onSendToSqlBind?: (text: string) => void;
   onSendToAi?: (text: string) => void;
+  /** 로컬 Claude CLI로 현재 로그를 직접 전달. 선택 불필요. */
+  onSendToCli?: (text: string) => void;
 }
 
 // ---------------------------------------------------------------------------
@@ -233,7 +235,7 @@ function GrepRow({
 // ---------------------------------------------------------------------------
 // Component
 // ---------------------------------------------------------------------------
-export function RemoteLogViewer({ server, onClose, onSendToSqlBind, onSendToAi }: Props) {
+export function RemoteLogViewer({ server, onClose, onSendToSqlBind, onSendToAi, onSendToCli }: Props) {
   // ── view mode ────────────────────────────────────────────────────────────
   const [mode, setMode] = useState<ViewMode>("tail");
 
@@ -525,6 +527,22 @@ export function RemoteLogViewer({ server, onClose, onSendToSqlBind, onSendToAi }
   const sendSelectedToAi = () => {
     if (selectedLines.length === 0 || !onSendToAi) return;
     onSendToAi(selectedLines.map(lineContent).join("\n"));
+  };
+
+  /** 현재 보이는 로그(tail: filteredLines, grep: grepMatchLines)를 Claude CLI로 직접 전달. 선택 불필요. */
+  const sendCurrentToCli = () => {
+    if (!onSendToCli) return;
+    const MAX = 300;
+    let text: string;
+    if (mode === "grep") {
+      const src = grepMatchLines.slice(-MAX);
+      text = src.map((l) => (l.lineNum != null ? `${l.lineNum}: ${l.text}` : l.text)).join("\n");
+    } else {
+      const src = filteredLines.slice(-MAX);
+      text = src.map((l) => l.raw).join("\n");
+    }
+    if (!text.trim()) return;
+    onSendToCli(text);
   };
 
   const onLineContextMenu = (e: MouseEvent, line: LogLine) => {
@@ -880,6 +898,18 @@ export function RemoteLogViewer({ server, onClose, onSendToSqlBind, onSendToAi }
                   </svg>
                 )}
               </button>
+
+              {/* Claude CLI 직접 분석 버튼 (선택 불필요) */}
+              {onSendToCli && (
+                <button
+                  className="rlv-cli-btn"
+                  title="현재 로그(최근 300줄)를 로컬 Claude CLI로 분석"
+                  disabled={filteredLines.length === 0}
+                  onClick={sendCurrentToCli}
+                >
+                  🖥 CLI 분석
+                </button>
+              )}
             </>
           ) : (
             /* ── GREP toolbar ─────────────────────────────────── */
@@ -1015,6 +1045,18 @@ export function RemoteLogViewer({ server, onClose, onSendToSqlBind, onSendToAi }
                   </svg>
                 )}
               </button>
+
+              {/* Claude CLI 직접 분석 (grep 결과) */}
+              {onSendToCli && (
+                <button
+                  className="rlv-cli-btn"
+                  title="grep 결과(최근 300줄)를 로컬 Claude CLI로 분석"
+                  disabled={grepMatchLines.length === 0}
+                  onClick={sendCurrentToCli}
+                >
+                  🖥 CLI 분석
+                </button>
+              )}
             </>
           )}
         </div>

@@ -104,6 +104,8 @@ function App() {
   const [workspaces, setWorkspaces] = useState<Record<string, ServerWorkspace>>({});
   /** 로그 뷰어 → AI 채팅으로 전달할 선택된 로그 텍스트. AiChatPanel 마운트 시 한 번 소비. */
   const pendingAiLogRef = useRef<string | null>(null);
+  /** true면 AiChatPanel 마운트 시 Claude CLI 모드 자동 활성화. */
+  const pendingCliModeRef = useRef(false);
   /** Servers whose FilesPane was opened once; it stays mounted (hidden) so SFTP and folders persist. */
   const filesMountedRef = useRef<Set<string>>(new Set());
   /** When a click first created each server's workspace; lets a double-click skip its extra terminal. */
@@ -704,6 +706,7 @@ function App() {
       const screen = handle.captureScreen();
       if (!screen.trim()) return;
       pendingAiLogRef.current = screen;
+      pendingCliModeRef.current = true;
       patchWorkspace(server.id, (ws) => ({ ...ws, overlay: "ai" }));
     };
     return (
@@ -850,6 +853,13 @@ function App() {
               onSendToAi={(text) => {
                 if (!visible) return;
                 pendingAiLogRef.current = text;
+                pendingCliModeRef.current = false;
+                patchWorkspace(server.id, (ws) => ({ ...ws, overlay: "ai" }));
+              }}
+              onSendToCli={(text) => {
+                if (!visible) return;
+                pendingAiLogRef.current = text;
+                pendingCliModeRef.current = true;
                 patchWorkspace(server.id, (ws) => ({ ...ws, overlay: "ai" }));
               }}
             />
@@ -888,7 +898,8 @@ function App() {
                 }));
               }}
               initialLogText={pendingAiLogRef.current ?? undefined}
-              onClearInitialLog={() => { pendingAiLogRef.current = null; }}
+              onClearInitialLog={() => { pendingAiLogRef.current = null; pendingCliModeRef.current = false; }}
+              autoCliMode={pendingCliModeRef.current}
             />
           </div>
         )}

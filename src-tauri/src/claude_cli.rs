@@ -65,11 +65,13 @@ fn is_result_line(line: &str) -> Option<bool> {
 
 /// content 를 stdin으로 claude CLI에 전달하고 결과를 스트리밍한다.
 /// prompt는 "이 내용을 분석해줘" 등의 지시문; content는 로그/화면 텍스트.
+/// work_dir이 Some이면 해당 디렉토리를 cwd로 설정하여 프로젝트 컨텍스트(CLAUDE.md 등) 활용.
 pub async fn send(
     app: AppHandle,
     request_id: String,
     prompt: String,
     content: String,
+    work_dir: Option<String>,
     cancel: Arc<AtomicBool>,
 ) -> Result<(), String> {
     // stdin에 쓸 전체 텍스트 = 지시문 + 구분선 + 콘텐츠
@@ -89,6 +91,13 @@ pub async fn send(
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());
+
+    if let Some(dir) = &work_dir {
+        let path = std::path::Path::new(dir);
+        if path.is_dir() {
+            cmd.current_dir(path);
+        }
+    }
 
     let mut child = cmd
         .spawn()

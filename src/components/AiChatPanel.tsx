@@ -21,6 +21,8 @@ interface Props {
   initialLogText?: string;
   /** initialLogText 소비 후 부모가 ref를 초기화할 수 있도록. */
   onClearInitialLog?: () => void;
+  /** true면 마운트 시 Claude CLI 모드 자동 활성화 (로그 뷰어 🖥 CLI 분석 버튼에서 사용). */
+  autoCliMode?: boolean;
 }
 
 const LOG_ANALYSIS_PROMPTS = [
@@ -69,12 +71,14 @@ export function AiChatPanel({
   onClose,
   initialLogText,
   onClearInitialLog,
+  autoCliMode,
 }: Props) {
   const [input, setInput] = useState("");
   const [attachments, setAttachments] = useState<AiAttachment[]>([]);
   const [streaming, setStreaming] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [useClaudeCli, setUseClaudeCli] = useState(false);
+  const [useClaudeCli, setUseClaudeCli] = useState(autoCliMode ?? false);
+  const [cliWorkDir, setCliWorkDir] = useState(() => localStorage.getItem("claude-cli-work-dir") ?? "");
   const [logPath, setLogPath] = useState(server.logCollectPaths[0] ?? "");
   const [logLines, setLogLines] = useState("200");
   const [filePath, setFilePath] = useState("");
@@ -86,7 +90,7 @@ export function AiChatPanel({
 
   messagesRef.current = messages;
 
-  // 로그 뷰어에서 전달된 초기 텍스트를 첫 렌더 때 한 번만 소비
+  // 로그 뷰어·화면캡처에서 전달된 초기 텍스트를 첫 렌더(또는 텍스트 교체) 시 한 번 소비
   useEffect(() => {
     if (!initialLogText) return;
     setAttachments([{
@@ -96,9 +100,10 @@ export function AiChatPanel({
       content: initialLogText,
     }]);
     setInput("이 로그를 분석해줘");
+    if (autoCliMode) setUseClaudeCli(true);
     onClearInitialLog?.();
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [initialLogText]);
 
   const hasLogAttachment = attachments.some((a) => a.kind === "log");
 
@@ -247,7 +252,7 @@ export function AiChatPanel({
     unsubsRef.current = [onChunk, onDone, onErr];
 
     try {
-      await api.claudeCliSend(requestId, prompt, content);
+      await api.claudeCliSend(requestId, prompt, content, cliWorkDir || undefined);
     } catch (e) {
       setError(String(e));
       finish();
@@ -308,7 +313,7 @@ export function AiChatPanel({
       if (useClaudeCli) {
         // Claude CLI 모드: 프롬프트 텍스트와 첨부 콘텐츠를 로컬 claude로 전달
         const cliContent = formatAttachments(attachments);
-        await api.claudeCliSend(requestId, text, cliContent);
+        await api.claudeCliSend(requestId, text, cliContent, cliWorkDir || undefined);
       } else {
         await runWithAiApiKey(
           () => api.aiChatStream(requestId, apiMessages),
@@ -361,6 +366,25 @@ export function AiChatPanel({
           ? "🖥 로컬 Claude CLI 모드 — 콘텐츠는 로컬 PC에서만 처리되며 외부로 전송되지 않습니다."
           : "첨부한 파일·로그와 입력 내용은 AI API 서버로 전송됩니다. API 키는 앱 실행 중 메모리에만 보관됩니다."}
       </div>
+
+      {useClaudeCli && (
+        <div className="aichat-cli-workdir-row">
+          <span className="aichat-cli-workdir-label" title="claude CLI가 이 디렉토리에서 실행됩니다. CLAUDE.md 등 프로젝트 컨텍스트를 활용하려면 소스 루트를 입력하세요.">
+            📁 프로젝트 경로
+          </span>
+          <input
+            className="aichat-cli-workdir-input"
+            type="text"
+            placeholder="비우면 기본 디렉토리 사용 (예: C:\project\myapp)"
+            value={cliWorkDir}
+            onChange={(e) => {
+              setCliWorkDir(e.target.value);
+              localStorage.setItem("claude-cli-work-dir", e.target.value);
+            }}
+            spellCheck={false}
+          />
+        </div>
+      )}
 
       <div className="aichat-messages">
         {messages.length === 0 && (
