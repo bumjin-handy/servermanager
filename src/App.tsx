@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Group, Panel, Separator } from "react-resizable-panels";
 import { v4 as uuid } from "uuid";
-import { api, runWithSessionSecret, registerPromptHandler, registerAiPromptHandler } from "./api";
+import { api, runWithSessionSecret, registerPromptHandler } from "./api";
 import { FavoritesPanel, type FavoriteRunTarget } from "./components/FavoritesPanel";
 import { SnippetMenu } from "./components/SnippetMenu";
 import { SecretPromptModal } from "./components/SecretPromptModal";
@@ -14,7 +14,6 @@ import {
 } from "./components/LogCollectPanel";
 import { RemoteLogViewer } from "./components/RemoteLogViewer";
 import { ConfigPanel } from "./components/ConfigPanel";
-import { AiChatPanel } from "./components/AiChatPanel";
 import { ServerModal } from "./components/ServerModal";
 import { SettingsModal } from "./components/SettingsModal";
 import { LinkedProgramModal } from "./components/LinkedProgramModal";
@@ -33,10 +32,11 @@ import {
 } from "./lib/serverList";
 import { SessionStatusDot, StatusDot } from "./components/StatusDot";
 import { useSessionStatusVersion } from "./hooks/useSessionStatusVersion";
-import { TerminalPane, type TerminalHandle, sendCtrlC, writeToSession } from "./components/TerminalPane";
+import { TerminalPane, sendCtrlC, writeToSession } from "./components/TerminalPane";
 import { LocalTermPane } from "./components/LocalTermPane";
+import { ScreenCaptureModal } from "./components/ScreenCaptureModal";
 import { joinLocal, toNativeLocalPath } from "./components/fileManagerShared";
-import type { AuthType, ChatMessage, Server, WorkspacePane } from "./types";
+import type { AuthType, Server, WorkspacePane } from "./types";
 import { openPath } from "@tauri-apps/plugin-opener";
 import "./App.css";
 import { ToastHost } from "./components/ToastHost";
@@ -52,7 +52,6 @@ interface ServerWorkspace {
   panes: WorkspacePane[];
   activePaneId: string | null;
   overlay: OverlayKind | null;
-  aiMessages: ChatMessage[];
   logCollecting: boolean;
   logOutputs: LogCollectOutput[];
   logCollectStatus: string | null;
@@ -83,7 +82,6 @@ function createEmptyWorkspace(): ServerWorkspace {
     panes: [term],
     activePaneId: term.id,
     overlay: null,
-    aiMessages: [],
     logCollecting: false,
     logOutputs: [],
     logCollectStatus: null,
@@ -103,10 +101,6 @@ function App() {
   const [servers, setServers] = useState<Server[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [workspaces, setWorkspaces] = useState<Record<string, ServerWorkspace>>({});
-  /** 로그 뷰어 → AI 채팅으로 전달할 선택된 로그 텍스트. AiChatPanel 마운트 시 한 번 소비. */
-  const pendingAiLogRef = useRef<string | null>(null);
-  /** true면 AiChatPanel 마운트 시 Claude CLI 모드 자동 활성화. */
-  const pendingCliModeRef = useRef(false);
   /** Servers whose FilesPane was opened once; it stays mounted (hidden) so SFTP and folders persist. */
   const filesMountedRef = useRef<Set<string>>(new Set());
   /** When a click first created each server's workspace; lets a double-click skip its extra terminal. */
@@ -117,11 +111,11 @@ function App() {
   const [showSettings, setShowSettings] = useState(false);
   const [showLinkedPrograms, setShowLinkedPrograms] = useState(false);
   const [showSqlBind, setShowSqlBind] = useState(false);
+  const [showScreenCapture, setShowScreenCapture] = useState(false);
   const [sqlBindInitialLog, setSqlBindInitialLog] = useState<string | null>(null);
   const [showApprovalTool, setShowApprovalTool] = useState(false);
   const [showApprovalIniDocs, setShowApprovalIniDocs] = useState(false);
   const [exploreMenuOpen, setExploreMenuOpen] = useState(false);
-  const [analyzeMenuOpen, setAnalyzeMenuOpen] = useState(false);
   const [bizMenuOpen, setBizMenuOpen] = useState(false);
   const [logMenuOpen, setLogMenuOpen] = useState(false);
   const [serverMenuOpen, setServerMenuOpen] = useState(false);
@@ -134,21 +128,10 @@ function App() {
     resolve: (val: { value: string; remember: boolean }) => void;
     reject: (err: Error) => void;
   } | null>(null);
-  const [aiKeyPrompt, setAiKeyPrompt] = useState<{
-    label: string;
-    resolve: (val: string) => void;
-    reject: (err: Error) => void;
-  } | null>(null);
-
   useEffect(() => {
     registerPromptHandler(({ label, target }) => {
       return new Promise<{ value: string; remember: boolean }>((resolve, reject) => {
         setSecretPrompt({ label, authType: target.authType, resolve, reject });
-      });
-    });
-    registerAiPromptHandler((label) => {
-      return new Promise<string>((resolve, reject) => {
-        setAiKeyPrompt({ label, resolve, reject });
       });
     });
   }, []);
@@ -183,7 +166,6 @@ function App() {
   const fileManagerOpen = overlay === "files";
   const logViewerOpen = overlay === "logViewer";
   const configOpen = overlay === "config";
-  const aiChatOpen = overlay === "ai";
   const logCollectOpen = overlay === "logCollect";
   const logCollecting = ws?.logCollecting ?? false;
   const logOutputs = ws?.logOutputs ?? [];
@@ -717,17 +699,6 @@ function App() {
     if (workspace.overlay === "files") filesMountedRef.current.add(server.id);
     const filesMounted = filesMountedRef.current.has(server.id);
 
-    // 터미널 화면 캡처 → Claude CLI 분석
-    const termHandles = new Map<string, TerminalHandle | null>();
-    const captureScreenToCli = (paneId: string) => {
-      const handle = termHandles.get(paneId);
-      if (!handle) return;
-      const screen = handle.captureScreen();
-      if (!screen.trim()) return;
-      pendingAiLogRef.current = screen;
-      pendingCliModeRef.current = true;
-      patchWorkspace(server.id, (ws) => ({ ...ws, overlay: "ai" }));
-    };
     return (
       <div
         key={server.id}
@@ -781,16 +752,6 @@ function App() {
                         {pane.kind === "terminal" && (
                           <SnippetMenu serverId={server.id} onRun={onRunCommand} />
                         )}
-                        {pane.kind === "terminal" && (
-                          <button
-                            type="button"
-                            className="icon-btn"
-                            title="화면 캡처 → Claude CLI로 분석"
-                            onClick={() => captureScreenToCli(pane.id)}
-                          >
-                            🖥
-                          </button>
-                        )}
                         <button
                           className="icon-btn"
                           type="button"
@@ -804,7 +765,6 @@ function App() {
                       </div>
                       {pane.kind === "terminal" && pane.sessionId && (
                         <TerminalPane
-                          ref={(handle) => { termHandles.set(pane.id, handle); }}
                           server={server}
                           sessionId={pane.sessionId}
                           active={
@@ -880,18 +840,6 @@ function App() {
                 }));
               }}
               onSendToSqlBind={openSqlBindWithLog}
-              onSendToAi={(text) => {
-                if (!visible) return;
-                pendingAiLogRef.current = text;
-                pendingCliModeRef.current = false;
-                patchWorkspace(server.id, (ws) => ({ ...ws, overlay: "ai" }));
-              }}
-              onSendToCli={(text) => {
-                if (!visible) return;
-                pendingAiLogRef.current = text;
-                pendingCliModeRef.current = true;
-                patchWorkspace(server.id, (ws) => ({ ...ws, overlay: "ai" }));
-              }}
             />
           </div>
         )}
@@ -911,28 +859,6 @@ function App() {
           </div>
         )}
 
-        {workspace.overlay === "ai" && (
-          <div className="ai-chat-layer">
-            <AiChatPanel
-              server={server}
-              messages={workspace.aiMessages}
-              onMessagesChange={(aiMessages) => {
-                if (!visible) return;
-                patchWorkspace(server.id, (current) => ({ ...current, aiMessages }));
-              }}
-              onClose={() => {
-                if (!visible) return;
-                patchWorkspace(server.id, (current) => ({
-                  ...current,
-                  overlay: closeOverlay(current.overlay, "ai"),
-                }));
-              }}
-              initialLogText={pendingAiLogRef.current ?? undefined}
-              onClearInitialLog={() => { pendingAiLogRef.current = null; pendingCliModeRef.current = false; }}
-              autoCliMode={pendingCliModeRef.current}
-            />
-          </div>
-        )}
       </div>
     );
   };
@@ -1069,7 +995,7 @@ function App() {
                 open={exploreMenuOpen}
                 onOpenChange={(open) => {
                   setExploreMenuOpen(open);
-                  if (open) { setLogMenuOpen(false); setAnalyzeMenuOpen(false); setBizMenuOpen(false); setServerMenuOpen(false); setSettingsMenuOpen(false); }
+                  if (open) { setLogMenuOpen(false); setBizMenuOpen(false); setServerMenuOpen(false); setSettingsMenuOpen(false); }
                 }}
                 items={[
                   {
@@ -1096,7 +1022,7 @@ function App() {
                 open={logMenuOpen}
                 onOpenChange={(open) => {
                   setLogMenuOpen(open);
-                  if (open) { setExploreMenuOpen(false); setAnalyzeMenuOpen(false); setBizMenuOpen(false); setServerMenuOpen(false); setSettingsMenuOpen(false); }
+                  if (open) { setExploreMenuOpen(false); setBizMenuOpen(false); setServerMenuOpen(false); setSettingsMenuOpen(false); }
                 }}
                 items={[
                   {
@@ -1113,28 +1039,24 @@ function App() {
                 ]}
               />
 
-              {/* ── 분석: AI·SQL ── */}
-              <ToolbarMenu
-                label="분석 ▾"
-                buttonClassName={`btn${aiChatOpen || showSqlBind || analyzeMenuOpen ? " primary" : ""}`}
-                open={analyzeMenuOpen}
-                onOpenChange={(open) => {
-                  setAnalyzeMenuOpen(open);
-                  if (open) { setExploreMenuOpen(false); setLogMenuOpen(false); setBizMenuOpen(false); setServerMenuOpen(false); setSettingsMenuOpen(false); }
-                }}
-                items={[
-                  {
-                    key: "ai",
-                    label: aiChatOpen ? "AI 채팅 닫기" : "AI 채팅",
-                    onSelect: () => patchSelected((current) => toggleOverlay(current, "ai")),
-                  },
-                  {
-                    key: "sqlBind",
-                    label: "SQL Bind",
-                    onSelect: () => { setSqlBindInitialLog(null); setShowSqlBind(true); },
-                  },
-                ]}
-              />
+              {/* ── SQL Bind ── */}
+              <button
+                type="button"
+                className={`btn${showSqlBind ? " primary" : ""}`}
+                onClick={() => { setSqlBindInitialLog(null); setShowSqlBind(true); }}
+              >
+                SQL Bind
+              </button>
+
+              {/* ── 화면 캡처 ── */}
+              <button
+                type="button"
+                className={`btn${showScreenCapture ? " primary" : ""}`}
+                title="화면 캡처 (전체/영역, 딜레이 설정 가능)"
+                onClick={() => setShowScreenCapture(true)}
+              >
+                📷 캡처
+              </button>
 
               {/* ── 업무: 결재 도구 ── */}
               <ToolbarMenu
@@ -1143,7 +1065,7 @@ function App() {
                 open={bizMenuOpen}
                 onOpenChange={(open) => {
                   setBizMenuOpen(open);
-                  if (open) { setExploreMenuOpen(false); setLogMenuOpen(false); setAnalyzeMenuOpen(false); setServerMenuOpen(false); setSettingsMenuOpen(false); }
+                  if (open) { setExploreMenuOpen(false); setLogMenuOpen(false); setServerMenuOpen(false); setSettingsMenuOpen(false); }
                 }}
                 items={[
                   { key: "approvalTool", label: "결재Tool", onSelect: () => setShowApprovalTool(true) },
@@ -1158,7 +1080,7 @@ function App() {
                 open={serverMenuOpen}
                 onOpenChange={(open) => {
                   setServerMenuOpen(open);
-                  if (open) { setExploreMenuOpen(false); setLogMenuOpen(false); setAnalyzeMenuOpen(false); setBizMenuOpen(false); setSettingsMenuOpen(false); }
+                  if (open) { setExploreMenuOpen(false); setLogMenuOpen(false); setBizMenuOpen(false); setSettingsMenuOpen(false); }
                 }}
                 items={[
                   { key: "editServer", label: "서버 편집", onSelect: () => openEditServer(selected) },
@@ -1173,7 +1095,7 @@ function App() {
                 open={settingsMenuOpen}
                 onOpenChange={(open) => {
                   setSettingsMenuOpen(open);
-                  if (open) { setExploreMenuOpen(false); setLogMenuOpen(false); setAnalyzeMenuOpen(false); setBizMenuOpen(false); setServerMenuOpen(false); }
+                  if (open) { setExploreMenuOpen(false); setLogMenuOpen(false); setBizMenuOpen(false); setServerMenuOpen(false); }
                 }}
                 items={settingsMenuItems}
               />
@@ -1212,6 +1134,10 @@ function App() {
         <LinkedProgramModal mode="manage" onClose={() => setShowLinkedPrograms(false)} />
       )}
 
+      {showScreenCapture && (
+        <ScreenCaptureModal onClose={() => setShowScreenCapture(false)} />
+      )}
+
       {showSqlBind && (
         <SqlBindPanel
           initialLogText={sqlBindInitialLog}
@@ -1244,21 +1170,6 @@ function App() {
           onCancel={() => {
             secretPrompt.reject(new Error("cancel"));
             setSecretPrompt(null);
-          }}
-        />
-      )}
-
-      {aiKeyPrompt && (
-        <SecretPromptModal
-          label={aiKeyPrompt.label}
-          canSave={false}
-          onSubmit={(value) => {
-            aiKeyPrompt.resolve(value);
-            setAiKeyPrompt(null);
-          }}
-          onCancel={() => {
-            aiKeyPrompt.reject(new Error("cancel"));
-            setAiKeyPrompt(null);
           }}
         />
       )}

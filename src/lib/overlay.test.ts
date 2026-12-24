@@ -15,7 +15,7 @@ describe("openOverlay", () => {
     expect(openOverlay({ ...base, overlay: "files" }, "logCollect").overlay).toBe("logCollect");
   });
   it("keeps non-overlay state", () => {
-    const next = openOverlay(base, "ai");
+    const next = openOverlay(base, "config");
     expect(next.logCollecting).toBe(true);
     expect(next.pendingDownload).toBe("x");
   });
@@ -29,9 +29,9 @@ describe("toggleOverlay", () => {
     expect(toggleOverlay({ ...base, overlay: "logViewer" }, "logViewer").overlay).toBeNull();
   });
   it("replaces a different overlay", () => {
-    expect(toggleOverlay({ ...base, overlay: "ai" }, "config").overlay).toBe("config");
+    expect(toggleOverlay({ ...base, overlay: "files" }, "config").overlay).toBe("config");
   });
   it("keeps non-overlay state", () => {
-    expect(toggleOverlay({ ...base, overlay: "ai" }, "ai").logCollecting).toBe(true);
+    expect(toggleOverlay({ ...base, overlay: "logViewer" }, "logViewer").logCollecting).toBe(true);
   });
 });

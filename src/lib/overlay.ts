@@ -1,4 +1,4 @@
-export type OverlayKind = "files" | "logViewer" | "config" | "ai" | "logCollect";
+export type OverlayKind = "files" | "logViewer" | "config" | "logCollect";
 
 export function openOverlay<T extends { overlay: OverlayKind | null }>(ws: T, kind: OverlayKind): T {
   return ws.overlay === kind ? ws : { ...ws, overlay: kind };

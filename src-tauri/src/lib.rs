@@ -1,7 +1,6 @@
-mod ai;
-mod claude_cli;
 mod credential_vault;
 mod fs_plan;
+mod screen_capture;
 mod local_fs;
 mod local_terminal;
 mod models;
@@ -16,7 +15,7 @@ use tauri::{AppHandle, Manager, State};
 use uuid::Uuid;
 
 use models::{
-    AiProvider, AuthType, Favorite, FavoriteType, LinkedProgram, RemoteFileEntry,
+    AuthType, Favorite, FavoriteType, LinkedProgram, RemoteFileEntry,
     RemoteTextContent, Server,
 };
 use sftp::SftpManager;
@@ -36,10 +35,6 @@ struct AppState {
     session_secrets: Mutex<HashMap<String, String>>,
     /// AES-encrypted credential vault on disk (DPAPI-protected key).
     vault: Mutex<CredentialVault>,
-    /// AI API keys per provider id, kept only in RAM for this app process.
-    ai_api_keys: Mutex<HashMap<String, String>>,
-    /// Cancel flags for running AI chat requests, keyed by request id.
-    ai_cancels: sftp::CancelRegistry,
     /// 로컬 PTY 터미널 세션 관리자.
     local_terms: LocalTermManager,
 }
@@ -52,23 +47,6 @@ fn app_data_dir(app: &AppHandle) -> Result<PathBuf, String> {
     app.path()
         .app_data_dir()
         .map_err(|e| format!("앱 데이터 경로 오류: {e}"))
-}
-
-/// 로컬 claude CLI로 콘텐츠(화면/로그)를 분석한다.
-/// 결과는 ai-chat-chunk / ai-chat-done / ai-chat-error 이벤트로 스트리밍된다.
-#[tauri::command]
-async fn claude_cli_send(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    request_id: String,
-    prompt: String,
-    content: String,
-    work_dir: Option<String>,
-) -> Result<(), String> {
-    let cancel = state.ai_cancels.register(&request_id);
-    let result = claude_cli::send(app, request_id.clone(), prompt, content, work_dir, cancel).await;
-    state.ai_cancels.finish(&request_id);
-    result
 }
 
 /// TCP 연결 가능 여부를 3초 타임아웃으로 확인합니다.
@@ -93,6 +71,18 @@ async fn tcp_check(host: String, port: u16) -> Result<bool, String> {
         }
     }
     Ok(false)
+}
+
+// ─── 화면 캡처 커맨드 ────────────────────────────────────────────────────────
+
+#[tauri::command]
+fn list_screens() -> Result<Vec<screen_capture::ScreenInfo>, String> {
+    screen_capture::list()
+}
+
+#[tauri::command]
+fn capture_screen(monitor: u32) -> Result<String, String> {
+    screen_capture::capture(monitor)
 }
 
 // ─── 로컬 터미널 커맨드 ──────────────────────────────────────────────────────
@@ -132,6 +122,22 @@ fn local_term_resize(
 fn local_term_close(state: State<'_, AppState>, term_id: String) -> Result<(), String> {
     state.local_terms.close(&term_id);
     Ok(())
+}
+
+/// 클립보드 이미지 바이트를 시스템 임시 디렉토리에 저장하고 경로를 반환.
+/// 로컬 터미널에서 Claude CLI 등에 이미지를 파일 경로로 전달하는 용도.
+#[tauri::command]
+fn save_clipboard_image(data: Vec<u8>, mime_type: String) -> Result<String, String> {
+    let ext = match mime_type.as_str() {
+        "image/jpeg" | "image/jpg" => "jpg",
+        "image/gif"  => "gif",
+        "image/webp" => "webp",
+        _            => "png",
+    };
+    let path = std::env::temp_dir()
+        .join(format!("claude-paste-{}.{}", uuid::Uuid::new_v4(), ext));
+    std::fs::write(&path, &data).map_err(|e| e.to_string())?;
+    Ok(path.to_string_lossy().to_string())
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -319,10 +325,6 @@ fn delete_favorite(state: State<'_, AppState>, id: String) -> Result<(), String>
 struct AppSettingsView {
     default_env_dir: String,
     resolved_default_env_dir: String,
-    /// Base URL of the active AI provider.
-    ai_base_url: String,
-    /// Model of the active AI provider.
-    ai_model: String,
 }
 
 #[tauri::command]
@@ -332,8 +334,6 @@ fn get_app_settings(state: State<'_, AppState>) -> Result<AppSettingsView, Strin
     Ok(AppSettingsView {
         default_env_dir: store.get_default_env_dir(),
         resolved_default_env_dir: resolved.display().to_string(),
-        ai_base_url: store.get_ai_base_url(),
-        ai_model: store.get_ai_model(),
     })
 }
 
@@ -359,144 +359,6 @@ fn save_app_settings(
         .set_default_env_dir(input.default_env_dir)
         .map_err(err_string)?;
     Ok(())
-}
-
-#[tauri::command]
-fn list_ai_providers(state: State<'_, AppState>) -> Result<Vec<AiProvider>, String> {
-    let store = state.store.lock().map_err(|e| e.to_string())?;
-    Ok(store.list_ai_providers())
-}
-
-#[tauri::command]
-fn get_active_ai_provider_id(state: State<'_, AppState>) -> Result<String, String> {
-    let store = state.store.lock().map_err(|e| e.to_string())?;
-    Ok(store.active_ai_provider_id())
-}
-
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct UpsertAiProviderInput {
-    id: Option<String>,
-    name: String,
-    base_url: String,
-    model: String,
-}
-
-#[tauri::command]
-fn upsert_ai_provider(
-    state: State<'_, AppState>,
-    input: UpsertAiProviderInput,
-) -> Result<AiProvider, String> {
-    let provider = AiProvider {
-        id: input
-            .id
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| Uuid::new_v4().to_string()),
-        name: input.name.trim().to_string(),
-        base_url: input.base_url.trim().to_string(),
-        model: input.model.trim().to_string(),
-    };
-    let mut store = state.store.lock().map_err(|e| e.to_string())?;
-    store.upsert_ai_provider(provider).map_err(err_string)
-}
-
-#[tauri::command]
-fn delete_ai_provider(state: State<'_, AppState>, id: String) -> Result<(), String> {
-    {
-        let mut store = state.store.lock().map_err(|e| e.to_string())?;
-        store.delete_ai_provider(&id).map_err(err_string)?;
-    }
-    if let Ok(mut keys) = state.ai_api_keys.lock() {
-        keys.remove(&id);
-    }
-    Ok(())
-}
-
-#[tauri::command]
-fn set_active_ai_provider(state: State<'_, AppState>, id: String) -> Result<(), String> {
-    let mut store = state.store.lock().map_err(|e| e.to_string())?;
-    store.set_active_ai_provider(&id).map_err(err_string)
-}
-
-/// Id of the provider the session API key belongs to (the active provider).
-fn active_provider_key_id(state: &AppState) -> Result<String, String> {
-    let store = state.store.lock().map_err(|e| e.to_string())?;
-    Ok(store.resolve_active_provider().id)
-}
-
-#[tauri::command]
-fn set_ai_api_key(state: State<'_, AppState>, key: String) -> Result<(), String> {
-    let trimmed = key.trim();
-    if trimmed.is_empty() {
-        return Err("API 키가 비어 있습니다".to_string());
-    }
-    let provider_id = active_provider_key_id(&state)?;
-    state
-        .ai_api_keys
-        .lock()
-        .map_err(|e| e.to_string())?
-        .insert(provider_id, trimmed.to_string());
-    Ok(())
-}
-
-#[tauri::command]
-fn clear_ai_api_key(state: State<'_, AppState>) -> Result<(), String> {
-    let provider_id = active_provider_key_id(&state)?;
-    state
-        .ai_api_keys
-        .lock()
-        .map_err(|e| e.to_string())?
-        .remove(&provider_id);
-    Ok(())
-}
-
-#[tauri::command]
-fn has_ai_api_key(state: State<'_, AppState>) -> Result<bool, String> {
-    let provider_id = active_provider_key_id(&state)?;
-    Ok(state
-        .ai_api_keys
-        .lock()
-        .map_err(|e| e.to_string())?
-        .contains_key(&provider_id))
-}
-
-#[tauri::command]
-async fn ai_chat_stream(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    request_id: String,
-    messages: Vec<ai::ChatMessage>,
-) -> Result<(), String> {
-    let provider = {
-        let store = state.store.lock().map_err(|e| e.to_string())?;
-        store.resolve_active_provider()
-    };
-    let api_key = state
-        .ai_api_keys
-        .lock()
-        .map_err(|e| e.to_string())?
-        .get(&provider.id)
-        .cloned()
-        .ok_or_else(|| ai::AI_KEY_REQUIRED.to_string())?;
-
-    let cancel = state.ai_cancels.register(&request_id);
-    let result = ai::chat_stream(
-        app,
-        &api_key,
-        &provider.base_url,
-        &provider.model,
-        &request_id,
-        messages,
-        cancel,
-    )
-    .await;
-    state.ai_cancels.finish(&request_id);
-    result
-}
-
-#[tauri::command]
-fn ai_cancel(state: State<'_, AppState>, request_id: String) -> bool {
-    state.ai_cancels.cancel(&request_id)
 }
 
 #[tauri::command]
@@ -976,8 +838,6 @@ mod tests {
             sftp: SftpManager::new(),
             session_secrets: Mutex::new(HashMap::new()),
             vault: Mutex::new(CredentialVault::load(dir).expect("vault")),
-            ai_api_keys: Mutex::new(HashMap::new()),
-            ai_cancels: sftp::CancelRegistry::default(),
             local_terms: LocalTermManager::default(),
         }
     }
@@ -1021,8 +881,7 @@ pub fn run() {
                     .unwrap_or_else(|| PathBuf::from("."))
                     .join("servermanager")
             });
-            let mut store = Store::load(dir.clone()).map_err(|e| e.to_string())?;
-            store.migrate_ai_providers().map_err(|e| e.to_string())?;
+            let store = Store::load(dir.clone()).map_err(|e| e.to_string())?;
             let vault = CredentialVault::load(dir).map_err(|e| e.to_string())?;
             app.manage(AppState {
                 store: Mutex::new(store),
@@ -1030,8 +889,6 @@ pub fn run() {
                 sftp: SftpManager::new(),
                 session_secrets: Mutex::new(HashMap::new()),
                 vault: Mutex::new(vault),
-                ai_api_keys: Mutex::new(HashMap::new()),
-                ai_cancels: sftp::CancelRegistry::default(),
                 local_terms: LocalTermManager::default(),
             });
             Ok(())
@@ -1050,16 +907,6 @@ pub fn run() {
             get_app_settings,
             get_infisical_config,
             save_app_settings,
-            list_ai_providers,
-            get_active_ai_provider_id,
-            upsert_ai_provider,
-            delete_ai_provider,
-            set_active_ai_provider,
-            set_ai_api_key,
-            clear_ai_api_key,
-            has_ai_api_key,
-            ai_chat_stream,
-            ai_cancel,
             suggest_env_path,
             test_env_file,
             ssh_open,
@@ -1102,11 +949,13 @@ pub fn run() {
             set_approval_ini_docs_path,
             read_local_file_base64,
             tcp_check,
-            claude_cli_send,
+            list_screens,
+            capture_screen,
             local_term_open,
             local_term_write,
             local_term_resize,
             local_term_close,
+            save_clipboard_image,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -3142,328 +3142,191 @@ button {
   margin-left: auto;
 }
 
+
 /* ============================================================
-   AiChatPanel
+   ScreenCaptureModal
    ============================================================ */
 
-.ai-chat-layer {
-  grid-area: 1 / 1;
-  z-index: 3;
+.screencap-hidden {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.screencap-modal {
+  width: 360px;
+}
+
+.screencap-delay-row,
+.screencap-mode-row {
   display: flex;
-  flex-direction: column;
-  min-height: 0;
-  background: var(--bg);
-}
-
-.aichat-wrap {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  min-height: 0;
-  background: var(--bg);
-  font-size: 12px;
-}
-
-.aichat-header {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--border);
-  background: var(--bg-elevated);
-  flex-shrink: 0;
-}
-
-.aichat-title {
-  font-weight: 600;
-  font-size: 13px;
-}
-
-.aichat-sub {
-  font-size: 11px;
-}
-
-.aichat-header-actions {
-  margin-left: auto;
-}
-
-.aichat-btn {
-  height: 28px;
-  font-size: 12px;
-  padding: 0 10px;
-}
-
-.aichat-notice {
-  padding: 6px 12px;
-  font-size: 11px;
-  color: var(--text-muted);
-  background: rgba(227, 179, 65, 0.08);
-  border-bottom: 1px solid var(--border);
-  flex-shrink: 0;
-}
-
-.aichat-messages {
-  flex: 1;
-  overflow-y: auto;
-  min-height: 0;
-  padding: 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.aichat-empty {
-  color: var(--text-muted);
-  text-align: center;
-  padding: 32px 16px;
-  font-size: 13px;
-}
-
-.aichat-msg {
-  max-width: 92%;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 8px 10px;
-  background: var(--bg-elevated);
-}
-
-.aichat-msg-user {
-  align-self: flex-end;
-  border-color: rgba(61, 185, 232, 0.35);
-}
-
-.aichat-msg-assistant {
-  align-self: flex-start;
-}
-
-.aichat-msg-role {
-  font-size: 10px;
-  font-weight: 600;
-  color: var(--text-muted);
-  margin-bottom: 4px;
-  text-transform: uppercase;
-}
-
-.aichat-msg-body {
-  margin: 0;
-  white-space: pre-wrap;
-  word-break: break-word;
-  font-family: inherit;
-  font-size: 12px;
-  line-height: 1.5;
-}
-
-.aichat-attachments {
-  display: flex;
+  gap: 6px;
   flex-wrap: wrap;
-  gap: 6px;
-  padding: 6px 12px;
-  border-top: 1px solid var(--border);
-  flex-shrink: 0;
+  margin-top: 4px;
 }
 
-.aichat-attach-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 3px 8px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  font-size: 11px;
-  background: var(--bg);
-}
-
-.aichat-attach-remove {
-  border: none;
-  background: transparent;
-  color: var(--text-muted);
-  cursor: pointer;
-  padding: 0 2px;
-}
-
-.aichat-attach-bar {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 8px 12px;
-  border-top: 1px solid var(--border);
-  background: var(--bg-elevated);
-  flex-shrink: 0;
-}
-
-.aichat-attach-row {
-  display: flex;
-  gap: 6px;
-  align-items: center;
-  flex-wrap: wrap;
-}
-
-.aichat-attach-input {
+.screencap-delay-btn,
+.screencap-mode-btn {
   flex: 1;
-  min-width: 160px;
-  height: 28px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--bg);
-  color: var(--text);
-  padding: 0 8px;
-  font-size: 11px;
-  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  min-width: 56px;
 }
 
-.aichat-attach-lines {
-  width: 64px;
-  height: 28px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--bg);
-  color: var(--text);
-  padding: 0 8px;
-  font-size: 11px;
-}
-
-.aichat-input-row {
-  display: flex;
-  gap: 8px;
-  padding: 8px 12px;
-  border-top: 1px solid var(--border);
-  flex-shrink: 0;
-  align-items: flex-end;
-}
-
-.aichat-input {
-  flex: 1;
-  min-height: 64px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--bg);
-  color: var(--text);
-  padding: 8px 10px;
-  font-size: 12px;
-  resize: vertical;
-  font-family: inherit;
-}
-
-.aichat-send {
-  height: 36px;
-  flex-shrink: 0;
-}
-
-.aichat-status {
-  padding: 4px 12px;
-  font-size: 11px;
-  color: var(--text-muted);
-  border-top: 1px solid var(--border);
-}
-
-.aichat-prompt-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  padding: 6px 12px;
-  border-top: 1px solid var(--border);
-}
-
-.aichat-prompt-chip {
-  font-size: 11px;
-  padding: 3px 10px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: transparent;
-  color: var(--text-muted);
-  cursor: pointer;
-  transition: background 0.1s, color 0.1s;
-}
-.aichat-prompt-chip:hover {
-  background: var(--accent);
-  color: #fff;
-  border-color: var(--accent);
-}
-
-.rlv-select-action-ai {
-  color: #58a6ff;
-  border-color: #1f6feb;
-}
-.rlv-select-action-ai:hover:not(:disabled) {
-  background: #1f6feb;
-  color: #fff;
-}
-
-/* 로그 뷰어 메인 툴바 — 선택 없이 바로 Claude CLI로 보내는 버튼 */
-.rlv-cli-btn {
-  padding: 2px 8px;
-  font-size: 11px;
-  border-radius: 4px;
-  border: 1px solid #2ea043;
-  background: rgba(86, 211, 100, 0.08);
-  color: #56d364;
-  cursor: pointer;
-  white-space: nowrap;
-  margin-left: 4px;
-}
-.rlv-cli-btn:hover:not(:disabled) {
-  background: #2ea043;
-  color: #fff;
-}
-.rlv-cli-btn:disabled {
-  opacity: 0.4;
-  cursor: default;
-}
-
-/* CLI 모드 — 프로젝트 경로 입력 행 */
-.aichat-cli-workdir-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 10px;
-  background: rgba(86, 211, 100, 0.05);
-  border-bottom: 1px solid rgba(86, 211, 100, 0.15);
-}
-.aichat-cli-workdir-label {
-  font-size: 11px;
-  color: #56d364;
-  white-space: nowrap;
-  cursor: help;
-}
-.aichat-cli-workdir-input {
-  flex: 1;
-  font-size: 11px;
-  font-family: monospace;
-  padding: 2px 6px;
+.screencap-monitor-select {
+  margin-top: 4px;
+  width: 100%;
   background: #0d1117;
-  border: 1px solid #30363d;
-  border-radius: 4px;
   color: #e6edf3;
+  border: 1px solid rgba(255,255,255,0.15);
+  border-radius: 4px;
+  padding: 5px 8px;
+  font-size: 13px;
+}
+
+.screencap-countdown-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 0 16px;
+}
+
+.screencap-countdown {
+  font-size: 72px;
+  font-weight: 700;
+  text-align: center;
+  color: #3db9e8;
+  line-height: 1;
+  padding: 16px 0;
+  animation: screencap-pulse 1s ease-in-out infinite;
+}
+
+@keyframes screencap-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.6; transform: scale(0.9); }
+}
+
+.screencap-mode-hint {
+  margin-top: 5px;
+  font-size: 11px;
+  color: rgba(230,237,243,0.5);
+}
+
+/* Area selection overlay */
+.screencap-selector {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  cursor: crosshair;
+  user-select: none;
   outline: none;
 }
-.aichat-cli-workdir-input:focus {
-  border-color: #2ea043;
+
+.screencap-selector-img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  pointer-events: none;
 }
 
-.aichat-cli-toggle {
-  font-size: 11px;
-  letter-spacing: 0.03em;
-}
-.aichat-cli-toggle.is-active {
-  background: #1a3a1a;
-  color: #56d364;
-  border-color: #2ea043;
-}
-
-.aichat-cli-chip {
-  background: rgba(86, 211, 100, 0.08);
-  border-color: #2ea043;
-  color: #56d364;
-}
-.aichat-cli-chip:hover {
-  background: #2ea043;
-  color: #fff;
-  border-color: #2ea043;
+.screencap-selector-hint {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: rgba(0,0,0,0.75);
+  color: #e6edf3;
+  padding: 6px 14px;
+  border-radius: 4px;
+  font-size: 13px;
+  pointer-events: none;
 }
 
-.aichat-status-err {
-  color: #ffb4b0;
+.screencap-sel-mask {
+  position: fixed;
+  left: 0;
+  right: 0;
+  background: rgba(0,0,0,0.45);
+  pointer-events: none;
 }
+.screencap-sel-mask-top { top: 0; }
+.screencap-sel-mask-bottom { bottom: 0; }
+.screencap-sel-mask-left { right: auto; }
+.screencap-sel-mask-right { left: auto; right: 0; }
+
+.screencap-sel-rect {
+  position: fixed;
+  border: 2px solid #3db9e8;
+  background: transparent;
+  pointer-events: none;
+  box-shadow: 0 0 0 1px rgba(0,0,0,0.5);
+}
+
+.screencap-sel-confirm {
+  position: fixed;
+  transform: translateX(-50%);
+  z-index: 10001;
+  pointer-events: all;
+  white-space: nowrap;
+}
+
+.screencap-sel-countdown-overlay {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  background: rgba(0, 0, 0, 0.35);
+  z-index: 10002;
+  pointer-events: all;
+}
+
+/* Preview modal */
+.screencap-preview-modal {
+  width: min(90vw, 1000px);
+  max-height: 90vh;
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+}
+
+.screencap-preview-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  border-bottom: 1px solid rgba(255,255,255,0.08);
+  flex-shrink: 0;
+}
+
+.screencap-preview-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.screencap-preview-body {
+  overflow: auto;
+  padding: 12px;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #0d1117;
+}
+
+.screencap-preview-img {
+  max-width: 100%;
+  max-height: 70vh;
+  display: block;
+  border-radius: 4px;
+  box-shadow: 0 4px 24px rgba(0,0,0,0.6);
+}
+
+/* ============================================================
+   Toast
+   ============================================================ */
 
 .toast-host {
   position: fixed;

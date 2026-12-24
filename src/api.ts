@@ -10,17 +10,24 @@ import type {
   Favorite,
   FavoriteType,
   AppSettingsView,
-  AiProvider,
   LinkedProgram,
   RemoteFileEntry,
   RemoteTextContent,
   Server,
   AuthType,
-  ChatMessage,
 } from "./types";
 
+export interface ScreenInfo {
+  index: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  scaleFactor: number;
+  isPrimary: boolean;
+}
+
 export const SECRET_REQUIRED = "SECRET_REQUIRED";
-export const AI_KEY_REQUIRED = "AI_KEY_REQUIRED";
 
 export const api = {
   listServers: () => invoke<Server[]>("list_servers"),
@@ -61,24 +68,13 @@ export const api = {
   saveAppSettings: (input: { defaultEnvDir: string }) =>
     invoke<void>("save_app_settings", { input }),
 
-  listAiProviders: () => invoke<AiProvider[]>("list_ai_providers"),
-  getActiveAiProviderId: () => invoke<string>("get_active_ai_provider_id"),
-  upsertAiProvider: (input: {
-    id?: string;
-    name: string;
-    baseUrl: string;
-    model: string;
-  }) => invoke<AiProvider>("upsert_ai_provider", { input }),
-  deleteAiProvider: (id: string) => invoke<void>("delete_ai_provider", { id }),
-  setActiveAiProvider: (id: string) =>
-    invoke<void>("set_active_ai_provider", { id }),
   getApprovalIniDocsPath: () => invoke<string>("get_approval_ini_docs_path"),
   setApprovalIniDocsPath: (path: string) =>
     invoke<void>("set_approval_ini_docs_path", { path }),
   readLocalFileBase64: (path: string) => invoke<string>("read_local_file_base64", { path }),
   tcpCheck: (host: string, port: number) => invoke<boolean>("tcp_check", { host, port }),
-  claudeCliSend: (requestId: string, prompt: string, content: string, workDir?: string) =>
-    invoke<void>("claude_cli_send", { requestId, prompt, content, workDir: workDir ?? null }),
+  listScreens: () => invoke<ScreenInfo[]>("list_screens"),
+  captureScreen: (monitor: number) => invoke<string>("capture_screen", { monitor }),
   localTermOpen: (termId: string, shell: string, cols: number, rows: number) =>
     invoke<void>("local_term_open", { termId, shell, cols, rows }),
   localTermWrite: (termId: string, data: number[]) =>
@@ -87,6 +83,8 @@ export const api = {
     invoke<void>("local_term_resize", { termId, cols, rows }),
   localTermClose: (termId: string) =>
     invoke<void>("local_term_close", { termId }),
+  saveClipboardImage: (data: number[], mimeType: string) =>
+    invoke<string>("save_clipboard_image", { data, mimeType }),
   suggestEnvPath: (serverName: string, host?: string) =>
     invoke<string>("suggest_env_path", { serverName, host: host ?? null }),
   testEnvFile: (path: string) => invoke<string>("test_env_file", { path }),
@@ -171,20 +169,10 @@ export const api = {
   saveLinkedPrograms: (programs: LinkedProgram[]) =>
     invoke<LinkedProgram[]>("save_linked_programs", { programs }),
 
-  setAiApiKey: (key: string) => invoke<void>("set_ai_api_key", { key }),
-  clearAiApiKey: () => invoke<void>("clear_ai_api_key"),
-  hasAiApiKey: () => invoke<boolean>("has_ai_api_key"),
-  aiChatStream: (requestId: string, messages: ChatMessage[]) =>
-    invoke<void>("ai_chat_stream", { requestId, messages }),
-  aiCancel: (requestId: string) => invoke<boolean>("ai_cancel", { requestId }),
 };
 
 export function isSecretRequired(error: unknown) {
   return String(error) === SECRET_REQUIRED;
-}
-
-export function isAiKeyRequired(error: unknown) {
-  return String(error) === AI_KEY_REQUIRED;
 }
 
 export const AUTH_FAILED = "AUTH_FAILED";
@@ -235,40 +223,6 @@ export async function runWithSessionSecret<T>(
           throw new Error("SSH 인증 실패 횟수가 3회를 초과하였습니다.");
         }
         await promptForSessionSecret(target, undefined, { attempt, max: maxAttempts });
-        continue;
-      }
-      throw e;
-    }
-  }
-}let aiPromptHandler: ((label: string) => Promise<string>) | null = null;
-
-export function registerAiPromptHandler(handler: (label: string) => Promise<string>) {
-  aiPromptHandler = handler;
-}
-
-export async function promptForAiApiKey(label = "AI API 키 (TokenRouter 등)") {
-  if (aiPromptHandler) {
-    try {
-      const key = await aiPromptHandler(label);
-      await api.setAiApiKey(key);
-      return;
-    } catch {
-      throw new Error("API 키 입력이 취소되었습니다.");
-    }
-  }
-
-  throw new Error("API 키 입력 창을 사용할 수 없습니다.");
-}
-export async function runWithAiApiKey<T>(
-  action: () => Promise<T>,
-  label?: string,
-): Promise<T> {
-  while (true) {
-    try {
-      return await action();
-    } catch (e) {
-      if (isAiKeyRequired(e)) {
-        await promptForAiApiKey(label);
         continue;
       }
       throw e;

@@ -45,13 +45,17 @@ export function LocalTermPane({ termId, shell, active }: Props) {
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(el);
-    fit.fit();
     termRef.current = term;
     fitRef.current = fit;
 
-    const { cols, rows } = term;
-    void api.localTermOpen(termId, shell, cols, rows).catch((e) => {
-      term.write(`\r\n\x1b[31m로컬 터미널 열기 실패: ${e}\x1b[0m\r\n`);
+    // 브라우저 레이아웃 완료 후 fit → PTY 열기 (너비가 올바르게 계산됨)
+    requestAnimationFrame(() => {
+      if (!fitRef.current || !termRef.current) return;
+      try { fitRef.current.fit(); } catch {}
+      const { cols, rows } = termRef.current;
+      void api.localTermOpen(termId, shell, cols, rows).catch((e) => {
+        termRef.current?.write(`\r\n\x1b[31m로컬 터미널 열기 실패: ${e}\x1b[0m\r\n`);
+      });
     });
 
     // 사용자 입력 → Rust
@@ -59,6 +63,35 @@ export function LocalTermPane({ termId, shell, active }: Props) {
       const bytes = Array.from(new TextEncoder().encode(data));
       void api.localTermWrite(termId, bytes);
     });
+
+    // 클립보드 이미지 붙여넣기: 이미지를 임시 파일로 저장 후 경로를 터미널에 입력.
+    // 텍스트 붙여넣기는 xterm.js 기본 처리(onData)에 위임.
+    const onPaste = async (e: ClipboardEvent) => {
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (const item of Array.from(items)) {
+        if (!item.type.startsWith("image/")) continue;
+        e.preventDefault();
+        e.stopPropagation();
+        const blob = item.getAsFile();
+        if (!blob) continue;
+        const buf = await blob.arrayBuffer();
+        const bytes = Array.from(new Uint8Array(buf));
+        try {
+          const path = await api.saveClipboardImage(bytes, item.type);
+          // Windows 경로 역슬래시 → 슬래시 (필요시 그대로 써도 되나, 클로드 CLI는 보통 슬래시 선호)
+          const bytes2 = Array.from(new TextEncoder().encode(path));
+          void api.localTermWrite(termId, bytes2);
+          term.write(`\x1b[32m[이미지 → ${path}]\x1b[0m`);
+        } catch (err) {
+          term.write(`\r\n\x1b[31m이미지 저장 실패: ${err}\x1b[0m\r\n`);
+        }
+        return;
+      }
+    };
+
+    // capture:true로 xterm 내부 핸들러보다 먼저 실행
+    el.addEventListener("paste", onPaste as unknown as EventListener, { capture: true });
 
     // 출력 스트림 리스너
     const unlistenOut = listen<LocalTermOutputEvent>("local-term-output", (ev) => {
@@ -85,6 +118,7 @@ export function LocalTermPane({ termId, shell, active }: Props) {
 
     return () => {
       disposeInput.dispose();
+      el.removeEventListener("paste", onPaste as unknown as EventListener, { capture: true });
       void unlistenOut.then((u) => u());
       void unlistenClosed.then((u) => u());
       ro.disconnect();
